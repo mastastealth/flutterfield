@@ -2,7 +2,7 @@
 // Flutterfield — persistent game state
 // ---------------------------------------------------------------------------
 import {
-  SPECIES_BY_ID, RARITIES, getStats, createCaught, xpNeeded, clamp,
+  SPECIES_BY_ID, RARITIES, getStats, createCaught, xpNeeded, clamp, uid, rand, randInt,
 } from './data.js';
 
 const SAVE_KEY = 'flutterfield-save-v1';
@@ -12,6 +12,15 @@ export const FEED_ENERGY = 30;
 export const FEED_XP = 16;
 export const FEED_BOND = 5;
 export const BATTLE_ENERGY = 15;
+
+// Caterpillar nursery
+export const FEEDS_TO_PUPATE = 3;
+export const CHRYSALIS_MS = 45000;
+export const FEED_LEAVES_COST = 2;
+export const LEAVES_START = 24;
+export const LEAVES_CAP = 36;
+export const LEAVES_REGEN_MS = 8000;
+export const GRAPHICS_MODES = ['auto', 'high', 'balanced', 'low'];
 
 export const bus = new EventTarget();
 export function emit(type, detail = {}) {
@@ -26,7 +35,14 @@ function defaults() {
     companionId: null,
     dex: {},
     sound: true,
-    stats: { caught: 0, battlesWon: 0, battlesLost: 0, fed: 0, steps: 0 },
+    nursery: [],
+    leaves: LEAVES_START,
+    lastLeafAt: Date.now(),
+    graphicsMode: 'auto',
+    stats: {
+      caught: 0, battlesWon: 0, battlesLost: 0, fed: 0, steps: 0,
+      raised: 0, caterpillars: 0, nurseryFeeds: 0,
+    },
   };
 }
 
@@ -38,6 +54,26 @@ function sanitize(raw) {
   base.nectar = clamp(Number.isFinite(raw.nectar) ? Math.round(raw.nectar) : 30, 0, 99999);
   base.sound = raw.sound !== false;
   base.stats = { ...base.stats, ...(raw.stats || {}) };
+  base.leaves = clamp(Number.isFinite(raw.leaves) ? Math.round(raw.leaves) : LEAVES_START, 0, LEAVES_CAP);
+  base.lastLeafAt = Number.isFinite(raw.lastLeafAt) ? raw.lastLeafAt : Date.now();
+  base.graphicsMode = GRAPHICS_MODES.includes(raw.graphicsMode) ? raw.graphicsMode : 'auto';
+  const nurseryIds = new Set();
+  for (const n of Array.isArray(raw.nursery) ? raw.nursery : []) {
+    if (!n || !SPECIES_BY_ID[n.speciesId] || nurseryIds.has(n.id)) continue;
+    const id = String(n.id);
+    nurseryIds.add(id);
+    const feeds = clamp(Math.round(n.feeds) || 0, 0, FEEDS_TO_PUPATE);
+    const stage = n.stage === 'chrysalis' ? 'chrysalis' : 'caterpillar';
+    base.nursery.push({
+      id,
+      speciesId: n.speciesId,
+      seed: Number.isFinite(n.seed) ? n.seed : randInt(1, 9999999),
+      feeds,
+      stage,
+      readyAt: stage === 'chrysalis' ? (Number.isFinite(n.readyAt) ? n.readyAt : Date.now() + CHRYSALIS_MS) : 0,
+      addedAt: n.addedAt || Date.now(),
+    });
+  }
   const seenIds = new Set();
   for (const b of Array.isArray(raw.collection) ? raw.collection : []) {
     if (!b || !SPECIES_BY_ID[b.speciesId] || seenIds.has(b.id)) continue;
@@ -99,8 +135,10 @@ export function notify(reason = 'change') {
 export function resetGame() {
   try { localStorage.removeItem(SAVE_KEY); } catch (err) { /* ignore */ }
   const sound = state.sound;
+  const graphicsMode = state.graphicsMode;
   state = defaults();
   state.sound = sound;
+  state.graphicsMode = graphicsMode;
   emit('companion:changed', { butterfly: null });
   notify('reset');
 }
@@ -139,22 +177,127 @@ export function markSeen(speciesId) {
   emit('state:changed', { reason: 'seen', state });
 }
 
+export function getNurseryItem(id) {
+  return state.nursery.find((n) => n.id === id) || null;
+}
+export function nurseryCounts() {
+  const counts = { total: state.nursery.length, caterpillars: 0, chrysalises: 0, ready: 0 };
+  const now = Date.now();
+  for (const n of state.nursery) {
+    if (n.stage === 'chrysalis') { counts.chrysalises += 1; if (n.readyAt <= now) counts.ready += 1; }
+    else counts.caterpillars += 1;
+  }
+  return counts;
+}
+
 // ---------------------------------------------------------------------------
 // Collection / dock actions
 // ---------------------------------------------------------------------------
-export function addCaught(wild) {
+export function addCaught(wild, opts = {}) {
   const bf = createCaught(wild);
   state.collection.push(bf);
   state.stats.caught += 1;
   if (!state.dex[bf.speciesId]) state.dex[bf.speciesId] = { caught: 0, seen: 0 };
+  const isNewSpecies = state.dex[bf.speciesId].caught === 0;
   state.dex[bf.speciesId].caught += 1;
   let inDock = false;
   if (state.dock.length < DOCK_MAX) {
     state.dock.push(bf.id);
     inDock = true;
   }
-  notify('caught');
-  return { butterfly: bf, inDock };
+  if (!opts.silent) notify(opts.reason || 'caught');
+  return { butterfly: bf, inDock, isNewSpecies };
+}
+
+/** Pick up a wild caterpillar and store it in the nursery. */
+export function addWildCaterpillar(critter) {
+  const sp = SPECIES_BY_ID[critter.speciesId];
+  if (!sp) return null;
+  const item = {
+    id: uid('n'),
+    speciesId: sp.id,
+    seed: Number.isFinite(critter.seed) ? critter.seed : randInt(1, 9999999),
+    feeds: 0,
+    stage: 'caterpillar',
+    readyAt: 0,
+    addedAt: Date.now(),
+  };
+  state.nursery.push(item);
+  if (!state.dex[sp.id]) state.dex[sp.id] = { caught: 0, seen: 0 };
+  state.dex[sp.id].seen += 1;
+  state.stats.caterpillars = (state.stats.caterpillars || 0) + 1;
+  notify('caterpillar');
+  return item;
+}
+
+/** Offline-friendly leaf regeneration. Returns the number of new leaves. */
+export function regenLeaves(now = Date.now()) {
+  if (state.leaves >= LEAVES_CAP) { state.lastLeafAt = now; return 0; }
+  const last = Number.isFinite(state.lastLeafAt) ? state.lastLeafAt : now;
+  const elapsed = Math.max(0, now - last);
+  const steps = Math.floor(elapsed / LEAVES_REGEN_MS);
+  if (steps <= 0) return 0;
+  const gain = Math.min(LEAVES_CAP - state.leaves, steps);
+  state.leaves += gain;
+  state.lastLeafAt = state.leaves >= LEAVES_CAP ? now : last + steps * LEAVES_REGEN_MS;
+  saveState();
+  emit('state:changed', { reason: 'leaves', state });
+  return gain;
+}
+
+export function feedCaterpillar(id) {
+  const item = getNurseryItem(id);
+  if (!item) return { ok: false, reason: 'missing' };
+  if (item.stage !== 'caterpillar') return { ok: false, reason: 'chrysalis' };
+  if (state.leaves < FEED_LEAVES_COST) return { ok: false, reason: 'leaves' };
+  state.leaves -= FEED_LEAVES_COST;
+  item.feeds = Math.min(FEEDS_TO_PUPATE, item.feeds + 1);
+  let pupated = false;
+  if (item.feeds >= FEEDS_TO_PUPATE) {
+    item.stage = 'chrysalis';
+    item.readyAt = Date.now() + CHRYSALIS_MS;
+    pupated = true;
+  }
+  state.stats.nurseryFeeds = (state.stats.nurseryFeeds || 0) + 1;
+  notify('nursery-feed');
+  return { ok: true, item, pupated, leavesSpent: FEED_LEAVES_COST };
+}
+
+/**
+ * Any chrysalis/cocoon whose timer has elapsed emerges as an adult of its
+ * species at a random level for its rarity. Returns one result per emergence.
+ */
+export function processEmergence(now = Date.now()) {
+  const due = state.nursery.filter((n) => n.stage === 'chrysalis' && n.readyAt <= now);
+  if (!due.length) return [];
+  const results = [];
+  for (const item of due) {
+    const idx = state.nursery.findIndex((n) => n.id === item.id);
+    if (idx < 0) continue;
+    state.nursery.splice(idx, 1);
+    const sp = SPECIES_BY_ID[item.speciesId];
+    const r = RARITIES[sp.rarity];
+    const level = randInt(r.levels[0], r.levels[1]);
+    const wildLike = {
+      speciesId: sp.id, rarity: sp.rarity, level,
+      variance: Number(rand(0.97, 1.03).toFixed(3)),
+      seed: randInt(1, 9999999),
+    };
+    const res = addCaught(wildLike, { silent: true, reason: 'emergence' });
+    state.stats.raised = (state.stats.raised || 0) + 1;
+    results.push({
+      nurseryItem: { ...item, feeds: FEEDS_TO_PUPATE },
+      butterfly: res.butterfly, inDock: res.inDock, isNewSpecies: res.isNewSpecies, species: sp, level,
+    });
+  }
+  if (results.length) notify('emergence');
+  return results;
+}
+
+export function setGraphicsMode(mode) {
+  if (!GRAPHICS_MODES.includes(mode)) return;
+  state.graphicsMode = mode;
+  saveState();
 }
 
 export function toggleDock(id) {

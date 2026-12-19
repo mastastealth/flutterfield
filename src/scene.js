@@ -17,8 +17,29 @@ import { getWingCanvas, ROOT_X, ROOT_Y } from './art.js';
 // ---------------------------------------------------------------------------
 export const POND = { x: -19, z: -10 };
 export const APPROACH_RADIUS = 5.6;
+export const CATERPILLAR_RADIUS = 4.4;
 export const BOUNDS_RADIUS = 43;
+const _tmpVec = new THREE.Vector3();
+const _tmpAnchor = new THREE.Vector3();
 const WORLD_SCALE = 1.24;
+
+// Adaptive quality tiers. `auto` starts on balanced and climbs/drops between
+// these to protect frame-rate on integrated GPUs (e.g. Beelink SER5 MAX).
+const QUALITY_TIERS = {
+  high: {
+    pixelRatio: 1.5, bloom: true, bloomStrength: 0.42, bloomScale: 0.5,
+    shadows: true, shadowSize: 2048, shadowEvery: 1, grass: 14000, sparkleEvery: 1,
+  },
+  balanced: {
+    pixelRatio: 1.1, bloom: true, bloomStrength: 0.32, bloomScale: 0.4,
+    shadows: true, shadowSize: 1024, shadowEvery: 2, grass: 8500, sparkleEvery: 2,
+  },
+  low: {
+    pixelRatio: 0.8, bloom: false, bloomStrength: 0, bloomScale: 0.25,
+    shadows: false, shadowSize: 0, shadowEvery: 0, grass: 4500, sparkleEvery: 3,
+  },
+};
+export const QUALITY_NAMES = Object.keys(QUALITY_TIERS);
 
 function smoothstep(a, b, x) {
   const t = clamp((x - a) / (b - a), 0, 1);
@@ -124,6 +145,57 @@ function getWingTexture(speciesId, seed, maxAniso) {
   return tex;
 }
 
+// Shared body + antennae geometry/materials (one merged body mesh per rig
+// instead of six separate meshes + duplicated lines).
+let _bfBodyGeo = null;
+let _bfAntennaGeo = null;
+const _bfBodyMats = new Map();
+const _bfAntMats = new Map();
+const _bfRoyalMats = new Map();
+
+function getBfBodyGeo() {
+  if (_bfBodyGeo) return _bfBodyGeo;
+  const parts = [];
+  const abd = new THREE.CapsuleGeometry(0.042, 0.36, 4, 8); abd.rotateX(Math.PI / 2); abd.translate(0, -0.012, -0.25); parts.push(abd);
+  const th = new THREE.SphereGeometry(0.088, 10, 8); th.scale(0.92, 0.88, 1.28); th.translate(0, 0.005, 0.02); parts.push(th);
+  const head = new THREE.SphereGeometry(0.06, 10, 8); head.translate(0, 0.015, 0.165); parts.push(head);
+  for (const s of [-1, 1]) {
+    const club = new THREE.SphereGeometry(0.018, 6, 5); club.scale(0.8, 0.8, 1.7); club.translate(s * 0.165, 0.155, 0.45); parts.push(club);
+  }
+  _bfBodyGeo = mergeGeometries(parts, false);
+  parts.forEach((p) => p.dispose());
+  return _bfBodyGeo;
+}
+function getBfAntennaGeo() {
+  if (_bfAntennaGeo) return _bfAntennaGeo;
+  const positions = [];
+  for (const s of [-1, 1]) {
+    const pts = [
+      new THREE.Vector3(s * 0.025, 0.05, 0.19), new THREE.Vector3(s * 0.075, 0.095, 0.28),
+      new THREE.Vector3(s * 0.13, 0.135, 0.38), new THREE.Vector3(s * 0.165, 0.155, 0.45),
+    ];
+    const p = new THREE.CatmullRomCurve3(pts).getPoints(7);
+    for (let i = 0; i < p.length - 1; i += 1) positions.push(p[i].x, p[i].y, p[i].z, p[i + 1].x, p[i + 1].y, p[i + 1].z);
+  }
+  _bfAntennaGeo = new THREE.BufferGeometry();
+  _bfAntennaGeo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  return _bfAntennaGeo;
+}
+function getBfBodyMat(species) {
+  if (_bfBodyMats.has(species.id)) return _bfBodyMats.get(species.id);
+  const bodyColor = new THREE.Color(species.art.palette.dark).lerp(new THREE.Color('#4a3428'), 0.35);
+  const mat = new THREE.MeshStandardMaterial({ color: bodyColor, roughness: 0.58, metalness: 0.06 });
+  _bfBodyMats.set(species.id, mat);
+  return mat;
+}
+function getBfAntMat(species) {
+  if (_bfAntMats.has(species.id)) return _bfAntMats.get(species.id);
+  const bodyColor = new THREE.Color(species.art.palette.dark).lerp(new THREE.Color('#4a3428'), 0.35);
+  const mat = new THREE.LineBasicMaterial({ color: bodyColor });
+  _bfAntMats.set(species.id, mat);
+  return mat;
+}
+
 function createButterflyRig(speciesId, seed, opts = {}) {
   const species = SPECIES_BY_ID[speciesId];
   const rarity = RARITIES[species.rarity];
@@ -157,41 +229,21 @@ function createButterflyRig(speciesId, seed, opts = {}) {
   leftPivot.add(meshL);
   group.add(rightPivot, leftPivot);
 
-  // Body
-  const bodyColor = new THREE.Color(pal.dark).lerp(new THREE.Color('#4a3428'), 0.35);
-  const bodyMat = new THREE.MeshStandardMaterial({ color: bodyColor, roughness: 0.55, metalness: 0.08 });
-  const abdomen = new THREE.Mesh(new THREE.CapsuleGeometry(0.042, 0.36, 4, 8), bodyMat);
-  abdomen.rotation.x = Math.PI / 2;
-  abdomen.position.set(0, -0.012, -0.25);
-  abdomen.castShadow = true;
-  const thorax = new THREE.Mesh(new THREE.SphereGeometry(0.088, 10, 8), bodyMat);
-  thorax.scale.set(0.92, 0.88, 1.28);
-  thorax.position.set(0, 0.005, 0.02);
-  thorax.castShadow = true;
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.06, 10, 8), bodyMat);
-  head.position.set(0, 0.015, 0.165);
-  group.add(abdomen, thorax, head);
+  // Body + antennae — merged, shared geometry & cached materials.
+  const bodyMesh = new THREE.Mesh(getBfBodyGeo(), getBfBodyMat(species));
+  bodyMesh.castShadow = true;
+  group.add(bodyMesh);
+  const antennae = new THREE.LineSegments(getBfAntennaGeo(), getBfAntMat(species));
+  group.add(antennae);
+  let royal = null;
   if (['queen', 'kaiser'].includes(species.art.pattern)) {
-    const stripe = new THREE.Mesh(new THREE.SphereGeometry(0.03, 8, 6), new THREE.MeshStandardMaterial({ color: pal.accent, emissive: pal.accent, emissiveIntensity: 0.35, roughness: 0.4 }));
-    stripe.scale.set(0.8, 0.55, 3.2);
-    stripe.position.set(0, 0.075, 0.02);
-    group.add(stripe);
-  }
-  // Antennae
-  const antMat = new THREE.LineBasicMaterial({ color: bodyColor });
-  for (const s of [-1, 1]) {
-    const pts = [
-      new THREE.Vector3(s * 0.025, 0.05, 0.19),
-      new THREE.Vector3(s * 0.075, 0.095, 0.28),
-      new THREE.Vector3(s * 0.13, 0.135, 0.38),
-      new THREE.Vector3(s * 0.165, 0.155, 0.45),
-    ];
-    const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(new THREE.CatmullRomCurve3(pts).getPoints(8)), antMat);
-    group.add(line);
-    const club = new THREE.Mesh(new THREE.SphereGeometry(0.018, 6, 5), bodyMat);
-    club.position.copy(pts[3]);
-    club.scale.set(0.8, 0.8, 1.7);
-    group.add(club);
+    if (!_bfRoyalMats.has(species.id)) {
+      _bfRoyalMats.set(species.id, new THREE.MeshStandardMaterial({ color: pal.accent, emissive: pal.accent, emissiveIntensity: 0.35, roughness: 0.4 }));
+    }
+    royal = new THREE.Mesh(new THREE.SphereGeometry(0.03, 8, 6), _bfRoyalMats.get(species.id));
+    royal.scale.set(0.8, 0.55, 3.2);
+    royal.position.set(0, 0.075, 0.02);
+    group.add(royal);
   }
 
   // Sparkles for rare+
@@ -215,7 +267,7 @@ function createButterflyRig(speciesId, seed, opts = {}) {
   group.rotation.order = 'YXZ';
   const rig = {
     group, rightPivot, leftPivot, sparkles, baseScale, species, seed,
-    pickTargets: [meshR, meshL, abdomen, thorax, head],
+    pickTargets: royal ? [meshR, meshL, bodyMesh, royal] : [meshR, meshL, bodyMesh],
     pick: opts.pick || null,
   };
   rig.pickTargets.forEach((m) => { m.userData.rig = rig; });
@@ -390,7 +442,7 @@ class WildAgent {
       else flap = 0.24 + Math.sin(time * this.flapSpeed + this.phase) * 0.82;
     }
     setRigFlap(this.rig, flap);
-    updateRigSparkles(this.rig, time, dt);
+    if (this.world.doSparkles) updateRigSparkles(this.rig, time, dt * (this.world.quality?.sparkleEvery || 1));
   }
 
   dispose() {
@@ -413,15 +465,16 @@ class CompanionAgent {
     this.phase = rand(0, Math.PI * 2);
     this.vel = new THREE.Vector3();
     this.yaw = 0;
+    this._target = new THREE.Vector3();
     this.placeNearFocus(true);
   }
 
   placeNearFocus(instant = false) {
     const w = this.world;
-    const fwd = new THREE.Vector3(-Math.sin(w.yaw), 0, -Math.cos(w.yaw));
-    const right = new THREE.Vector3(Math.cos(w.yaw), 0, -Math.sin(w.yaw));
-    const tx = w.focus.x + fwd.x * 2.1 - right.x * 2.4;
-    const tz = w.focus.z + fwd.z * 2.1 - right.z * 2.4;
+    const fwdX = -Math.sin(w.yaw), fwdZ = -Math.cos(w.yaw);
+    const rightX = Math.cos(w.yaw), rightZ = -Math.sin(w.yaw);
+    const tx = w.focus.x + fwdX * 2.1 - rightX * 2.4;
+    const tz = w.focus.z + fwdZ * 2.1 - rightZ * 2.4;
     const ty = groundY(tx, tz) + 2.1;
     if (instant) {
       this.group.position.set(tx, ty, tz);
@@ -432,17 +485,17 @@ class CompanionAgent {
   update(dt, time) {
     const w = this.world;
     const pos = this.group.position;
-    const fwd = new THREE.Vector3(-Math.sin(w.yaw), 0, -Math.cos(w.yaw));
-    const right = new THREE.Vector3(Math.cos(w.yaw), 0, -Math.sin(w.yaw));
-    const tx = w.focus.x + fwd.x * 2.2 - right.x * 2.5;
-    const tz = w.focus.z + fwd.z * 2.2 - right.z * 2.5;
+    const fwdX = -Math.sin(w.yaw), fwdZ = -Math.cos(w.yaw);
+    const rightX = Math.cos(w.yaw), rightZ = -Math.sin(w.yaw);
+    const tx = w.focus.x + fwdX * 2.2 - rightX * 2.5;
+    const tz = w.focus.z + fwdZ * 2.2 - rightZ * 2.5;
     const ty = groundY(tx, tz) + 2.15 + Math.sin(time * 1.8 + this.phase) * 0.24;
     const k = 5.2, d = 4.2;
     this.vel.x += ((tx - pos.x) * k - this.vel.x * d) * dt;
     this.vel.y += ((ty - pos.y) * k - this.vel.y * d) * dt;
     this.vel.z += ((tz - pos.z) * k - this.vel.z * d) * dt;
     pos.x += this.vel.x * dt; pos.y += this.vel.y * dt; pos.z += this.vel.z * dt;
-    if (pos.distanceTo(new THREE.Vector3(tx, ty, tz)) > 26) this.placeNearFocus(true);
+    if (Math.abs(tx - pos.x) + Math.abs(ty - pos.y) + Math.abs(tz - pos.z) > 30) this.placeNearFocus(true);
     const hSpeed = Math.hypot(this.vel.x, this.vel.z);
     if (hSpeed > 0.12) this.yaw = dampAngle(this.yaw, Math.atan2(this.vel.x, this.vel.z), 5, dt);
     this.group.rotation.y = this.yaw;
@@ -450,13 +503,139 @@ class CompanionAgent {
     const glide = Math.sin(time * 0.5 + this.phase) > 0.84;
     const flap = glide ? 0.46 + Math.sin(time * 1.8 + this.phase) * 0.07 : 0.26 + Math.sin(time * 6.6 + this.phase) * 0.8;
     setRigFlap(this.rig, flap);
-    updateRigSparkles(this.rig, time, dt);
+    if (this.world.doSparkles) updateRigSparkles(this.rig, time, dt * (this.world.quality?.sparkleEvery || 1));
   }
 
   dispose() {
     this.world.scene.remove(this.group);
     this.rig.sparkles?.geometry.dispose();
     this.rig.sparkles?.material.dispose();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Wild caterpillars — tiny crawlers you can pick up and raise in the nursery
+// ---------------------------------------------------------------------------
+const _catGeoCache = new Map();
+let _catMaterial = null;
+let _catPerchGeo = null;
+let _catPerchMat = null;
+
+// A little leafy stalk that lifts wild caterpillars above the flower stems so
+// they're easy to spot (and look like they're munching on their host plant).
+function getCaterpillarPerchGeo() {
+  if (_catPerchGeo) return _catPerchGeo;
+  const parts = [];
+  const stem = new THREE.CylinderGeometry(0.022, 0.034, 0.36, 5, 1);
+  stem.translate(0, -0.15, 0);
+  parts.push(colorize(stem, '#4f8a48'));
+  const leaves = [
+    [0.3, 0.035, 0.52, 0.4, 0.04, 0.02, 0.02, '#6aa957'],
+    [0.25, 0.035, 0.46, -0.95, -0.16, 0.025, -0.04, '#7cbb64'],
+    [0.2, 0.03, 0.38, 2.2, 0.1, 0.03, -0.22, '#5f9e50'],
+    [0.17, 0.028, 0.32, -2.1, -0.06, 0.035, 0.2, '#78b760'],
+  ];
+  for (const [sx, sy, sz, ry, tx, ty, tz, col] of leaves) {
+    const g = new THREE.SphereGeometry(1, 6, 3);
+    g.scale(sx, sy, sz);
+    g.rotateY(ry);
+    g.translate(tx, ty, tz);
+    parts.push(colorize(g, col));
+  }
+  _catPerchGeo = mergeGeometries(parts, false);
+  parts.forEach((p) => p.dispose());
+  return _catPerchGeo;
+}
+
+function getCaterpillarGeometry(species) {
+  if (_catGeoCache.has(species.id)) return _catGeoCache.get(species.id);
+  const c = species.caterpillar;
+  const parts = [];
+  const N = 7;
+  const altStyle = c.style === 'banded' || c.style === 'fuzzy' || c.style === 'spotted';
+  for (let i = 0; i < N; i += 1) {
+    const u = i / (N - 1);
+    const z = -0.4 + u * 0.74;
+    const y = 0.15 + Math.sin(u * Math.PI) * 0.105;
+    const r = 0.068 + u * 0.03;
+    let col = c.body;
+    if (altStyle) col = i % 2 === 0 ? c.body : c.band;
+    else if (i % 3 === 1) col = c.band;
+    const g = new THREE.SphereGeometry(1, 8, 6);
+    g.scale(r * 1.05, r * 0.9, r * 1.18);
+    g.translate(0, y, z);
+    parts.push(colorize(g, col));
+  }
+  // head
+  const head = new THREE.SphereGeometry(1, 9, 7);
+  head.scale(0.108, 0.1, 0.115);
+  head.translate(0, 0.175, 0.415);
+  parts.push(colorize(head, c.band));
+  // tiny eye dots
+  for (const sx of [-1, 1]) {
+    const eye = new THREE.SphereGeometry(0.022, 6, 5);
+    eye.translate(sx * 0.07, 0.2, 0.49);
+    parts.push(colorize(eye, '#fff9ea'));
+  }
+  // horn for horned caterpillars
+  if (c.style === 'horned') {
+    const horn = new THREE.ConeGeometry(0.035, 0.19, 5);
+    horn.rotateX(-0.85);
+    horn.translate(0, 0.31, -0.53);
+    parts.push(colorize(horn, c.accent));
+  }
+  const merged = mergeGeometries(parts, false);
+  parts.forEach((p) => p.dispose());
+  _catGeoCache.set(species.id, merged);
+  return merged;
+}
+
+class WildCaterpillarAgent {
+  constructor(world, critter, home) {
+    this.world = world;
+    this.critter = critter;
+    this.species = SPECIES_BY_ID[critter.speciesId];
+    this.home = home;
+    if (!_catMaterial) _catMaterial = new THREE.MeshLambertMaterial({ vertexColors: true });
+    if (!_catPerchMat) _catPerchMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+    this.mesh = new THREE.Mesh(getCaterpillarGeometry(this.species), _catMaterial);
+    this.perch = new THREE.Mesh(getCaterpillarPerchGeo(), _catPerchMat);
+    this.group = new THREE.Group();
+    this.group.add(this.perch, this.mesh);
+    this.group.scale.setScalar(1.36);
+    world.scene.add(this.group);
+    // The leafy stalk stays put; the caterpillar inches around the leaves on top.
+    let px = home.x + rand(-0.7, 0.7), pz = home.z + rand(-0.7, 0.7);
+    if (pondD(px, pz) < 1.15) { px = home.x; pz = home.z; }
+    this.group.position.set(px, terrainHeight(px, pz) + 0.45, pz);
+    this.group.rotation.y = rand(0, Math.PI * 2);
+    this.orbit = rand(0, Math.PI * 2);
+    this.dir = Math.random() < 0.5 ? 1 : -1;
+    this.orbitSpeed = rand(0.55, 0.85);
+    this.orbitR = rand(0.17, 0.24);
+    this.phase = rand(0, Math.PI * 2);
+    this.yaw = rand(0, Math.PI * 2);
+    this.pickRig = { pick: { kind: 'caterpillar', id: critter.id } };
+    this.mesh.userData.rig = this.pickRig;
+    this.pickTargets = [this.mesh];
+    this.mesh.position.set(Math.cos(this.orbit) * this.orbitR, 0, Math.sin(this.orbit) * this.orbitR);
+  }
+
+  update(dt, time) {
+    const m = this.mesh;
+    this.orbit += this.dir * this.orbitSpeed * (0.75 + 0.3 * Math.sin(time * 0.8 + this.phase)) * dt;
+    const nx = Math.cos(this.orbit) * this.orbitR;
+    const nz = Math.sin(this.orbit) * this.orbitR * 1.15;
+    const dx = nx - m.position.x, dz = nz - m.position.z;
+    if (Math.abs(dx) + Math.abs(dz) > 0.0004) this.yaw = dampAngle(this.yaw, Math.atan2(dx, dz), 3.6, dt);
+    m.position.x = nx; m.position.z = nz;
+    m.position.y = Math.abs(Math.sin(time * 4.2 + this.phase)) * 0.018;
+    m.rotation.y = this.yaw;
+    m.rotation.z = Math.sin(time * 5.6 + this.phase) * 0.06;
+  }
+
+  dispose() {
+    this.world.scene.remove(this.group);
   }
 }
 
@@ -483,7 +662,8 @@ function stemPart(h, r, hex) {
   return colorize(g, hex);
 }
 function leafPart(y, rot, len, hex) {
-  const g = new THREE.SphereGeometry(0.5, 5, 4);
+  // Low-poly blades/petals keep the meadow lush without burning integrated GPUs.
+  const g = new THREE.SphereGeometry(0.5, 4, 2);
   g.scale(0.16, 0.035, len);
   g.translate(0, 0, len * 0.45);
   g.rotateX(0.42);
@@ -492,7 +672,7 @@ function leafPart(y, rot, len, hex) {
   return colorize(g, hex);
 }
 function petalPart(angle, y, len, width, thick, tilt, hex) {
-  const g = new THREE.SphereGeometry(0.5, 6, 4);
+  const g = new THREE.SphereGeometry(0.5, 4, 2);
   g.scale(width, thick, len);
   g.translate(0, 0, len * 0.45);
   g.rotateX(tilt);
@@ -501,7 +681,7 @@ function petalPart(angle, y, len, width, thick, tilt, hex) {
   return colorize(g, hex);
 }
 function centerPart(y, r, hex, squash = 0.62) {
-  const g = new THREE.SphereGeometry(r, 8, 6);
+  const g = new THREE.SphereGeometry(r, 6, 3);
   g.scale(1, squash, 1);
   g.translate(0, y + r * squash * 0.45, 0);
   return colorize(g, hex);
@@ -568,13 +748,13 @@ function makeFlowerGeometry(type) {
       const y = 0.63 + t * 0.4;
       const rad = 0.082 * Math.pow(Math.sin(Math.PI * (0.16 + t * 0.84)), 0.65) + 0.008;
       const ang = i * 2.42;
-      const g = new THREE.SphereGeometry(0.5, 5, 4);
+      const g = new THREE.SphereGeometry(0.5, 4, 2);
       const size = 0.15 - t * 0.055;
       g.scale(size, 0.155, size);
       g.translate(Math.cos(ang) * rad, y, Math.sin(ang) * rad);
       parts.push(colorize(g, i % 3 === 0 ? '#a88fff' : i % 3 === 1 ? '#8a6ee6' : '#7657d6'));
     }
-    const top = new THREE.SphereGeometry(0.5, 5, 4);
+    const top = new THREE.SphereGeometry(0.5, 4, 2);
     top.scale(0.085, 0.13, 0.085); top.translate(0, 1.075, 0);
     parts.push(colorize(top, '#b39cff'));
   }
@@ -587,7 +767,7 @@ function makeFlowerGeometry(type) {
 // The Meadow
 // ---------------------------------------------------------------------------
 export class MeadowWorld {
-  constructor(container, callbacks = {}) {
+  constructor(container, callbacks = {}, opts = {}) {
     this.container = container;
     this.callbacks = callbacks;
     this.inputEnabled = false;
@@ -596,12 +776,27 @@ export class MeadowWorld {
     this.pointer = { x: 0, y: 0, inside: false };
     this.drag = null;
     this.wilds = new Map();
+    this.caterpillars = new Map();
     this.companion = null;
     this.hovered = null;
     this.nearest = null;
+    this.nearestKind = null;
+    this._nearestKey = '';
     this.time = 0;
     this.shadowTime = 0;
     this.paused = false;
+    this.frameCount = 0;
+    this.doSparkles = true;
+
+    // Adaptive graphics
+    this.graphicsMode = opts.graphicsMode && (opts.graphicsMode === 'auto' || QUALITY_TIERS[opts.graphicsMode]) ? opts.graphicsMode : 'auto';
+    this.tierName = this.graphicsMode === 'auto' ? 'balanced' : this.graphicsMode;
+    this.quality = QUALITY_TIERS[this.tierName];
+    this.monitor = this.graphicsMode === 'auto';
+    this.perf = {
+      acc: 0, frames: 0, fps: 60, lowFor: 0, highFor: 0, cooldown: 0, lockUntil: 0,
+      avoidHighUntil: 0, avoidBalancedUntil: 0, lastTierChange: 0,
+    };
 
     // Camera state
     this.focus = new THREE.Vector3(0, terrainHeight(0, 0), 0);
@@ -620,6 +815,7 @@ export class MeadowWorld {
     this._buildAmbient();
     this._initPost();
     this._buildLabels();
+    this._applyTier(this.tierName, true);
     this._bindEvents();
     this._resize();
     this.clock = new THREE.Clock();
@@ -630,10 +826,12 @@ export class MeadowWorld {
   // ---- setup ---------------------------------------------------------------
   _initRenderer() {
     const r = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    this.pixelRatio = Math.min(window.devicePixelRatio || 1, 1.75);
+    this.pixelRatio = 1;
     r.setPixelRatio(this.pixelRatio);
-    r.shadowMap.enabled = true;
+    r.shadowMap.enabled = false;
     r.shadowMap.type = THREE.PCFSoftShadowMap;
+    r.shadowMap.autoUpdate = false;
+    r.info.autoReset = false;
     r.toneMapping = THREE.ACESFilmicToneMapping;
     r.toneMappingExposure = 1.06;
     r.outputColorSpace = THREE.SRGBColorSpace;
@@ -853,53 +1051,59 @@ export class MeadowWorld {
     this.scene.add(water);
     this.water = water;
 
-    // lily pads + a couple of little water lilies
+    // lily pads + lotus blossoms — each set merged into one mesh
     const rnd = mulberry32(5512);
-    const padMat = new THREE.MeshStandardMaterial({ color: '#4d8a4d', roughness: 0.8, side: THREE.DoubleSide });
-    const padMat2 = new THREE.MeshStandardMaterial({ color: '#5c9a54', roughness: 0.8, side: THREE.DoubleSide });
-    const padGeo = new THREE.CircleGeometry(1, 22, 0.35, Math.PI * 1.72);
+    const padProto = new THREE.CircleGeometry(1, 22, 0.35, Math.PI * 1.72);
     const padSpots = [[-2.6, 0.7, 0.62], [1.8, -1.2, 0.8], [3.2, 1.2, 0.55], [-0.8, -2.2, 0.5], [-4.2, -0.8, 0.46], [0.4, 2.0, 0.42], [-1.8, 2.4, 0.36]];
-    padSpots.forEach(([dx, dz, s], i) => {
-      const pad = new THREE.Mesh(padGeo, i % 2 ? padMat : padMat2);
-      pad.rotation.x = -Math.PI / 2;
-      pad.rotation.z = rnd() * Math.PI * 2;
-      pad.position.set(POND.x + dx, WATER_Y + 0.025 + i * 0.001, POND.z + dz);
-      pad.scale.setScalar(s);
-      this.scene.add(pad);
+    const padParts = padSpots.map(([dx, dz, s], i) => {
+      const g = padProto.clone();
+      g.rotateX(-Math.PI / 2); g.rotateY(rnd() * Math.PI * 2); g.scale(s, 1, s);
+      g.translate(POND.x + dx, WATER_Y + 0.025 + i * 0.001, POND.z + dz);
+      return colorize(g, i % 2 ? '#4d8a4d' : '#5c9a54');
     });
-    // little lotus blossoms
-    const lotusGeo = (() => {
+    padProto.dispose();
+    const padMesh = new THREE.Mesh(mergeGeometries(padParts, false), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8, side: THREE.DoubleSide }));
+    padParts.forEach((p) => p.dispose());
+    this.scene.add(padMesh);
+
+    const lotusProto = (() => {
       const parts = [];
       for (let i = 0; i < 7; i += 1) parts.push(petalPart((i / 7) * Math.PI * 2, 0.04, 0.2, 0.1, 0.03, 0.62, i % 2 ? '#ffd7e0' : '#ffc2d2'));
       for (let i = 0; i < 5; i += 1) parts.push(petalPart((i / 5) * Math.PI * 2 + 0.3, 0.05, 0.13, 0.075, 0.03, 1.0, '#fff0f3'));
       parts.push(centerPart(0.06, 0.05, '#ffd34d'));
       const g = mergeGeometries(parts, false); parts.forEach((p) => p.dispose()); return g;
     })();
-    const lotusMat = new THREE.MeshLambertMaterial({ vertexColors: true });
-    [[-0.8, -2.2, 0.5, 0.55], [1.8, -1.2, 0.8, 0.5]].forEach(([dx, dz, s, rot]) => {
-      const l = new THREE.Mesh(lotusGeo, lotusMat);
-      l.position.set(POND.x + dx + 0.05, WATER_Y + 0.06, POND.z + dz - 0.04);
-      l.scale.setScalar(s * 1.25);
-      l.rotation.y = rot;
-      this.scene.add(l);
+    const lotusParts = [[-0.8, -2.2, 0.5, 0.55], [1.8, -1.2, 0.8, 0.5]].map(([dx, dz, s, rot]) => {
+      const g = lotusProto.clone();
+      g.scale(s * 1.25, s * 1.25, s * 1.25); g.rotateY(rot);
+      g.translate(POND.x + dx + 0.05, WATER_Y + 0.06, POND.z + dz - 0.04);
+      return g;
     });
+    lotusProto.dispose();
+    const lotusMesh = new THREE.Mesh(mergeGeometries(lotusParts, false), new THREE.MeshLambertMaterial({ vertexColors: true }));
+    lotusParts.forEach((p) => p.dispose());
+    this.scene.add(lotusMesh);
 
-    // Shore stones
-    const stoneMat1 = new THREE.MeshStandardMaterial({ color: '#b8ad9c', roughness: 0.95, flatShading: true });
-    const stoneMat2 = new THREE.MeshStandardMaterial({ color: '#9d968c', roughness: 0.97, flatShading: true });
-    const stoneGeos = [new THREE.DodecahedronGeometry(1, 0), new THREE.IcosahedronGeometry(1, 0), new THREE.DodecahedronGeometry(1, 0)];
+    // Shore stones — merged into a single flat-shaded mesh
+    const stoneProtos = [new THREE.DodecahedronGeometry(1, 0), new THREE.IcosahedronGeometry(1, 0), new THREE.DodecahedronGeometry(1, 0)];
+    const stoneParts = [];
     for (let i = 0; i < 20; i += 1) {
       const a = (i / 20) * Math.PI * 2 + rnd() * 0.16;
       const rx = 8.2 + (rnd() - 0.5) * 0.6, rz = 5.95 + (rnd() - 0.5) * 0.5;
       const x = POND.x + Math.cos(a) * rx, z = POND.z + Math.sin(a) * rz;
-      const m = new THREE.Mesh(stoneGeos[i % 3], i % 2 ? stoneMat1 : stoneMat2);
       const s = 0.28 + rnd() * 0.42;
-      m.scale.set(s * (0.8 + rnd() * 0.5), s * (0.55 + rnd() * 0.3), s * (0.8 + rnd() * 0.5));
-      m.position.set(x, Math.max(terrainHeight(x, z), WATER_Y - 0.05) + s * 0.28, z);
-      m.rotation.set(rnd() * 3, rnd() * 3, rnd() * 3);
-      m.castShadow = true; m.receiveShadow = true;
-      this.scene.add(m);
+      const g = stoneProtos[i % 3].clone();
+      g.scale(s * (0.8 + rnd() * 0.5), s * (0.55 + rnd() * 0.3), s * (0.8 + rnd() * 0.5));
+      g.rotateX(rnd() * 3); g.rotateY(rnd() * 3); g.rotateZ(rnd() * 3);
+      g.translate(x, Math.max(terrainHeight(x, z), WATER_Y - 0.05) + s * 0.28, z);
+      stoneParts.push(colorize(g, i % 2 ? '#b8ad9c' : '#9d968c'));
     }
+    stoneProtos.forEach((p) => p.dispose());
+    const stoneMesh = new THREE.Mesh(mergeGeometries(stoneParts, false), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.96, flatShading: true }));
+    stoneParts.forEach((p) => p.dispose());
+    stoneMesh.castShadow = true;
+    stoneMesh.receiveShadow = true;
+    this.scene.add(stoneMesh);
   }
 
   _treeSpecs() {
@@ -926,77 +1130,87 @@ export class MeadowWorld {
   }
 
   _buildTrees() {
-    const barkMat = new THREE.MeshStandardMaterial({ color: '#6f5038', roughness: 0.95, flatShading: true });
-    const mats = {
-      leafA: new THREE.MeshStandardMaterial({ color: '#4d8a4f', roughness: 0.9, flatShading: true }),
-      leafB: new THREE.MeshStandardMaterial({ color: '#65a25b', roughness: 0.9, flatShading: true }),
-      leafC: new THREE.MeshStandardMaterial({ color: '#3e7747', roughness: 0.9, flatShading: true }),
-      leafD: new THREE.MeshStandardMaterial({ color: '#8ab55e', roughness: 0.9, flatShading: true }),
-      blossomA: new THREE.MeshStandardMaterial({ color: '#f3a6ba', roughness: 0.88, flatShading: true }),
-      blossomB: new THREE.MeshStandardMaterial({ color: '#ffd2dc', roughness: 0.88, flatShading: true }),
-      blossomC: new THREE.MeshStandardMaterial({ color: '#ec8fa9', roughness: 0.88, flatShading: true }),
-      seat: new THREE.MeshStandardMaterial({ color: '#a67b4d', roughness: 0.85 }),
-    };
-    const blobGeo = new THREE.IcosahedronGeometry(1, 1);
+    // Each tree is merged into ONE vertex-coloured mesh (trunk + boughs + canopy
+    // blobs + swing seat). 26 trees = 26 draw calls instead of ~230.
+    const treeMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, flatShading: true });
+    this.treeMat = treeMat;
+    const ropeMat = new THREE.LineBasicMaterial({ color: '#4d3523' });
+    const blobProto = new THREE.IcosahedronGeometry(1, 1);
     const specs = this._treeSpecs();
     this.treeSpecs = specs;
     const rnd = mulberry32(31991);
+    const barkCol = '#6f5038';
+    const leafPalettes = {
+      leaf: ['#4d8a4f', '#65a25b', '#3e7747', '#8ab55e', '#65a25b'],
+      blossom: ['#f3a6ba', '#ffd2dc', '#ec8fa9', '#65a25b', '#f3a6ba'],
+    };
     for (const spec of specs) {
-      const g = new THREE.Group();
+      const parts = [];
+      const addPart = (g, hex) => {
+        const ni = g.index ? g.toNonIndexed() : g;
+        if (ni !== g) g.dispose();
+        parts.push(colorize(ni, hex));
+      };
       const s = spec.scale;
       const oak = spec.type === 'oak';
       const blossom = spec.type === 'blossom';
       const trunkH = (oak ? 4.4 : blossom ? 2.9 : 3.1) * s;
       const trunkR = (oak ? 0.55 : 0.32) * s;
-      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(trunkR * 0.72, trunkR, trunkH, 7, 2), barkMat);
-      trunk.position.y = trunkH / 2;
-      trunk.castShadow = spec.cast; trunk.receiveShadow = true;
-      g.add(trunk);
+      const trunk = new THREE.CylinderGeometry(trunkR * 0.72, trunkR, trunkH, 7, 1);
+      trunk.translate(0, trunkH / 2, 0);
+      addPart(trunk, barkCol);
       // a couple of visible boughs
-      const boughGeo = new THREE.CylinderGeometry(trunkR * 0.28, trunkR * 0.52, trunkH * 0.62, 6);
       for (const side of [-1, 1]) {
-        const b = new THREE.Mesh(boughGeo, barkMat);
-        b.position.set(side * trunkH * 0.14, trunkH * 0.86, side * trunkH * 0.05);
-        b.rotation.z = -side * (0.55 + (rnd() - 0.5) * 0.2);
-        b.rotation.x = (rnd() - 0.5) * 0.35;
-        b.castShadow = spec.cast;
-        g.add(b);
+        const b = new THREE.CylinderGeometry(trunkR * 0.28, trunkR * 0.52, trunkH * 0.62, 5, 1);
+        b.rotateZ(-side * (0.55 + (rnd() - 0.5) * 0.2));
+        b.rotateX((rnd() - 0.5) * 0.35);
+        b.translate(side * trunkH * 0.14, trunkH * 0.86, side * trunkH * 0.05);
+        addPart(b, barkCol);
       }
-      const leafMats = blossom
-        ? [mats.blossomA, mats.blossomB, mats.blossomC, mats.leafB, mats.blossomA]
-        : [mats.leafA, mats.leafB, mats.leafC, mats.leafD, mats.leafB];
+      const leafCols = leafPalettes[blossom ? 'blossom' : 'leaf'];
       const R = (oak ? 2.7 : 2.1) * s;
       const blobs = oak ? 7 : 5;
       for (let i = 0; i < blobs; i += 1) {
-        const m = new THREE.Mesh(blobGeo, leafMats[i % leafMats.length]);
+        const g = blobProto.clone();
         const ang = (i / (blobs - 1 || 1)) * Math.PI * 2 + rnd() * 0.9;
         const ringR = i === 0 ? 0 : R * (0.55 + rnd() * 0.32);
         const cr = i === 0 ? R * 0.86 : R * (0.52 + rnd() * 0.24);
-        m.position.set(Math.cos(ang) * ringR, trunkH + R * (i === 0 ? 0.62 : 0.22 + rnd() * 0.42), Math.sin(ang) * ringR);
-        m.scale.set(cr * (0.95 + rnd() * 0.25), cr * (0.72 + rnd() * 0.18), cr * (0.95 + rnd() * 0.25));
-        m.rotation.set(rnd() * 3, rnd() * 3, rnd() * 3);
-        m.castShadow = spec.cast; m.receiveShadow = true;
-        g.add(m);
+        g.scale(cr * (0.95 + rnd() * 0.25), cr * (0.72 + rnd() * 0.18), cr * (0.95 + rnd() * 0.25));
+        g.rotateX(rnd() * 3); g.rotateY(rnd() * 3); g.rotateZ(rnd() * 3);
+        g.translate(Math.cos(ang) * ringR, trunkH + R * (i === 0 ? 0.62 : 0.22 + rnd() * 0.42), Math.sin(ang) * ringR);
+        addPart(g, leafCols[i % leafCols.length]);
       }
       if (spec.swing) {
-        const seatY = 1.25;
-        const ropeMat = new THREE.LineBasicMaterial({ color: '#4d3523' });
-        for (const side of [-1, 1]) {
-          const pts = [
-            new THREE.Vector3(0.95 + side * 0.3, trunkH * 0.82, 0.85),
-            new THREE.Vector3(0.95 + side * 0.3, seatY + 0.06, 0.85),
-          ];
-          g.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), ropeMat));
-        }
-        const seat = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.07, 0.26), mats.seat);
-        seat.position.set(0.95, seatY, 0.85);
-        seat.castShadow = true;
-        g.add(seat);
+        const seat = new THREE.BoxGeometry(0.8, 0.07, 0.26);
+        seat.translate(0.95, 1.25, 0.85);
+        addPart(seat, '#a67b4d');
       }
-      g.position.set(spec.x, terrainHeight(spec.x, spec.z) - 0.08, spec.z);
-      g.rotation.y = rnd() * Math.PI * 2;
-      this.scene.add(g);
+      const merged = mergeGeometries(parts, false);
+      parts.forEach((p) => p.dispose());
+      const mesh = new THREE.Mesh(merged, treeMat);
+      mesh.castShadow = spec.cast;
+      mesh.receiveShadow = true;
+      mesh.position.set(spec.x, terrainHeight(spec.x, spec.z) - 0.08, spec.z);
+      mesh.rotation.y = rnd() * Math.PI * 2;
+      if (spec.swing) {
+        // ropes (two segments) live in a group so they share the tree's transform
+        const ropePos = [];
+        for (const side of [-1, 1]) {
+          ropePos.push(0.95 + side * 0.3, trunkH * 0.82, 0.85, 0.95 + side * 0.3, 1.31, 0.85);
+        }
+        const rg = new THREE.BufferGeometry();
+        rg.setAttribute('position', new THREE.Float32BufferAttribute(ropePos, 3));
+        const lines = new THREE.LineSegments(rg, ropeMat);
+        const grp = new THREE.Group();
+        grp.add(mesh, lines);
+        grp.position.copy(mesh.position);
+        grp.rotation.copy(mesh.rotation);
+        this.scene.add(grp);
+      } else {
+        this.scene.add(mesh);
+      }
     }
+    blobProto.dispose();
   }
 
   _buildMeadowPlants() {
@@ -1039,9 +1253,9 @@ export class MeadowWorld {
     const allFlowers = [];
     const dummy = new THREE.Object3D();
     clusters.forEach((c, ci) => {
-      const primaryCount = 16 + Math.floor(rnd() * 9);
+      const primaryCount = 14 + Math.floor(rnd() * 7);
       const secondaryType = FLOWER_NAMES[(FLOWER_NAMES.indexOf(c.type) + 1 + Math.floor(rnd() * 4)) % FLOWER_NAMES.length];
-      const secondaryCount = 4 + Math.floor(rnd() * 4);
+      const secondaryCount = 3 + Math.floor(rnd() * 3);
       const place = (type, count, scaleMin, scaleMax, spread) => {
         for (let i = 0; i < count; i += 1) {
           const ang = rnd() * Math.PI * 2;
@@ -1194,6 +1408,7 @@ export class MeadowWorld {
     grass.frustumCulled = false;
     this.scene.add(grass);
     this.grass = grass;
+    this.grassMax = placed;
   }
 
   _buildAmbient() {
@@ -1235,7 +1450,8 @@ export class MeadowWorld {
   _initPost() {
     this.composer = new EffectComposer(this.renderer);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
-    this.bloom = new UnrealBloomPass(new THREE.Vector2(1024, 768), 0.3, 0.55, 0.84);
+    // High threshold so only HDR sparkles/glints bloom — the sky stays crisp instead of hazing white.
+    this.bloom = new UnrealBloomPass(new THREE.Vector2(1024, 768), 0.32, 0.38, 1.06);
     this.composer.addPass(this.bloom);
     this.composer.addPass(new OutputPass());
   }
@@ -1319,9 +1535,113 @@ export class MeadowWorld {
     this.viewW = w; this.viewH = h;
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+    const q = this.quality || QUALITY_TIERS.balanced;
+    const pr = Math.min(window.devicePixelRatio || 1, q.pixelRatio);
+    if (this.pixelRatio !== pr) {
+      this.pixelRatio = pr;
+      this.renderer.setPixelRatio(pr);
+    }
     this.renderer.setSize(w, h, false);
+    this.composer.setPixelRatio(pr);
     this.composer.setSize(w, h);
-    this.bloom.setSize(Math.max(1, Math.round(w * 0.5)), Math.max(1, Math.round(h * 0.5)));
+    const bs = q.bloomScale || 0.5;
+    this.bloom.setSize(Math.max(1, Math.round(w * pr * bs)), Math.max(1, Math.round(h * pr * bs)));
+  }
+
+  // ---- adaptive graphics quality --------------------------------------------
+  _applyTier(name, initial = false) {
+    const q = QUALITY_TIERS[name] || QUALITY_TIERS.balanced;
+    const prevShadows = this.quality ? this.quality.shadows : null;
+    const prevUseComposer = this.useComposer;
+    this.tierName = name;
+    this.quality = q;
+    this.monitor = this.graphicsMode === 'auto';
+    // shadows
+    this.sun.castShadow = q.shadows;
+    this.renderer.shadowMap.enabled = q.shadows;
+    if (q.shadows) {
+      const cur = this.sun.shadow.mapSize.x;
+      if (cur !== q.shadowSize) {
+        this.sun.shadow.mapSize.set(q.shadowSize, q.shadowSize);
+        if (this.sun.shadow.map) { this.sun.shadow.map.dispose(); this.sun.shadow.map = null; }
+      }
+    }
+    // bloom
+    if (this.bloom) {
+      this.bloom.enabled = q.bloom;
+      this.bloom.strength = q.bloomStrength;
+    }
+    this.useComposer = q.bloom;
+    // With EffectComposer, OutputPass handles the linear→sRGB conversion, so the
+    // scene materials must NOT tone-map (doing both washed the sky out). Direct
+    // low-tier rendering uses ACES tone mapping inside the materials instead.
+    const targetTM = this.useComposer ? THREE.NoToneMapping : THREE.ACESFilmicToneMapping;
+    let toneChanged = false;
+    if (this.renderer.toneMapping !== targetTM) {
+      this.renderer.toneMapping = targetTM;
+      toneChanged = true;
+    }
+    // grass density
+    if (this.grass && this.grassMax) this.grass.count = Math.min(this.grassMax, q.grass);
+    this._resize();
+    if (!initial && (prevShadows !== q.shadows || prevUseComposer !== this.useComposer || toneChanged)) this._refreshShadowMaterials();
+    this.perf.lastTierChange = performance.now();
+  }
+
+  _refreshShadowMaterials() {
+    const mats = new Set();
+    this.scene.traverse((o) => {
+      if (!o.material) return;
+      if (Array.isArray(o.material)) o.material.forEach((m) => mats.add(m));
+      else mats.add(o.material);
+    });
+    mats.forEach((m) => { m.needsUpdate = true; });
+  }
+
+  setGraphicsMode(mode) {
+    if (mode !== 'auto' && !QUALITY_TIERS[mode]) return;
+    this.graphicsMode = mode;
+    this.perf.lowFor = 0; this.perf.highFor = 0; this.perf.cooldown = 2.2;
+    this.perf.lockUntil = performance.now() + 3000;
+    this.perf.avoidHighUntil = 0; this.perf.avoidBalancedUntil = 0;
+    if (mode === 'auto') {
+      // Start monitoring from a balanced baseline if the user was testing a fixed tier.
+      this._applyTier('balanced');
+    } else {
+      this._applyTier(mode);
+    }
+  }
+
+  getTierName() { return this.tierName; }
+
+  getPerfInfo() {
+    return {
+      fps: Math.round(this.perf.fps * 10) / 10,
+      tier: this.tierName,
+      graphicsMode: this.graphicsMode,
+      pixelRatio: this.pixelRatio,
+      drawCalls: this.renderer.info.render.calls,
+      triangles: this.renderer.info.render.triangles,
+      grass: this.grass ? this.grass.count : 0,
+      shadows: this.quality.shadows,
+      bloom: this.quality.bloom,
+      textures: this.renderer.info.memory.textures,
+      geometries: this.renderer.info.memory.geometries,
+    };
+  }
+
+  pause() {
+    if (!this.running || this.paused) return;
+    this.paused = true;
+    this.renderer.setAnimationLoop(null);
+    this.keys.clear(); this.drag = null;
+  }
+
+  resume() {
+    if (!this.running || !this.paused) return;
+    this.paused = false;
+    this.clock.getDelta();
+    this.renderer.setAnimationLoop(this._tick);
   }
 
   // ---- public control ------------------------------------------------------
@@ -1339,8 +1659,11 @@ export class MeadowWorld {
       this.renderer.domElement.classList.remove('grabbing');
       this.hovered = null;
       this.nearest = null;
+      this.nearestKind = null;
+      this._nearestKey = '';
       if (this.labelEl) this.labelEl.style.display = 'none';
       this.ring.visible = false;
+      this.callbacks.onProximity?.(null);
     }
   }
 
@@ -1395,10 +1718,31 @@ export class MeadowWorld {
     a.dispose();
     this.wilds.delete(id);
     if (this.hovered === id) this.hovered = null;
-    if (this.nearest === id) this.nearest = null;
+    if (this.nearest === id) { this.nearest = null; this.nearestKind = null; }
   }
 
   getWildCount() { return this.wilds.size; }
+
+  // ---- wild caterpillars ---------------------------------------------------
+  spawnCaterpillar(critter, opts = {}) {
+    if (this.caterpillars.has(critter.id)) return;
+    const sp = SPECIES_BY_ID[critter.speciesId];
+    const rarity = critter.rarity || (sp ? sp.rarity : 'common');
+    const home = this._pickHome(rarity, opts);
+    const agent = new WildCaterpillarAgent(this, { ...critter, rarity }, home);
+    this.caterpillars.set(critter.id, agent);
+  }
+
+  removeCaterpillar(id) {
+    const a = this.caterpillars.get(id);
+    if (!a) return;
+    a.dispose();
+    this.caterpillars.delete(id);
+    if (this.hovered === id) this.hovered = null;
+    if (this.nearest === id) { this.nearest = null; this.nearestKind = null; }
+  }
+
+  getCaterpillarCount() { return this.caterpillars.size; }
 
   setCompanion(bf) {
     if (this.companion) {
@@ -1424,7 +1768,15 @@ export class MeadowWorld {
   }
 
   getNearestInRange() {
-    return this.nearest && this.wilds.has(this.nearest) ? this.wilds.get(this.nearest) : null;
+    return this.nearestKind === 'wild' && this.nearest && this.wilds.has(this.nearest) ? this.wilds.get(this.nearest) : null;
+  }
+
+  /** Unified nearest interactable: { kind: 'wild' | 'caterpillar', agent }. */
+  getNearestTarget() {
+    if (!this.nearest) return null;
+    if (this.nearestKind === 'caterpillar' && this.caterpillars.has(this.nearest)) return { kind: 'caterpillar', agent: this.caterpillars.get(this.nearest) };
+    if (this.wilds.has(this.nearest)) return { kind: 'wild', agent: this.wilds.get(this.nearest) };
+    return null;
   }
 
   getSnapshots() {
@@ -1432,9 +1784,13 @@ export class MeadowWorld {
     for (const a of this.wilds.values()) {
       wilds.push({ id: a.wild.id, x: a.group.position.x, z: a.group.position.z, rarity: a.wild.rarity, level: a.wild.level, speciesId: a.wild.speciesId, calmed: a.wild.calmed, home: a.home });
     }
+    const caterpillars = [];
+    for (const a of this.caterpillars.values()) {
+      caterpillars.push({ id: a.critter.id, x: a.group.position.x, z: a.group.position.z, rarity: a.critter.rarity, speciesId: a.critter.speciesId });
+    }
     return {
       focusX: this.focus.x, focusZ: this.focus.z, yaw: this.yaw, pitch: this.pitch, dist: this.dist,
-      wilds,
+      wilds, caterpillars,
       companion: this.companion ? { x: this.companion.group.position.x, z: this.companion.group.position.z, rarity: this.companion.bf.rarity } : null,
     };
   }
@@ -1448,6 +1804,7 @@ export class MeadowWorld {
     this.raycaster.setFromCamera(new THREE.Vector2(nx, ny), this.camera);
     const targets = [];
     for (const a of this.wilds.values()) targets.push(...a.rig.pickTargets);
+    for (const a of this.caterpillars.values()) targets.push(...a.pickTargets);
     if (this.companion) targets.push(...this.companion.rig.pickTargets);
     const hits = this.raycaster.intersectObjects(targets, false);
     if (!hits.length) return null;
@@ -1463,6 +1820,12 @@ export class MeadowWorld {
       if (!a) return;
       const d = Math.hypot(a.group.position.x - this.targetFocus.x, a.group.position.z - this.targetFocus.z);
       if (d <= APPROACH_RADIUS + 0.8) this.callbacks.onWildApproach?.(hit.id);
+      else this.callbacks.onFarWild?.(hit.id, d);
+    } else if (hit.kind === 'caterpillar') {
+      const a = this.caterpillars.get(hit.id);
+      if (!a) return;
+      const d = Math.hypot(a.group.position.x - this.targetFocus.x, a.group.position.z - this.targetFocus.z);
+      if (d <= CATERPILLAR_RADIUS + 0.8) this.callbacks.onCaterpillarApproach?.(hit.id);
       else this.callbacks.onFarWild?.(hit.id, d);
     } else if (hit.kind === 'companion') {
       this.callbacks.onCompanionClick?.(hit.id);
@@ -1559,71 +1922,99 @@ export class MeadowWorld {
     let hover = null;
     if (this.pointer.inside && !this.drag) {
       hover = this._raycastAt(this.pointer.x, this.pointer.y);
-      if (hover && hover.kind === 'wild' && !this.wilds.has(hover.id)) hover = null;
+      if (hover) {
+        if (hover.kind === 'wild' && !this.wilds.has(hover.id)) hover = null;
+        else if (hover.kind === 'caterpillar' && !this.caterpillars.has(hover.id)) hover = null;
+        else if (hover.kind === 'companion' && !this.companion) hover = null;
+      }
     }
     const prevHover = this.hovered;
     this.hovered = hover ? hover.id : null;
     if (prevHover !== this.hovered) this.callbacks.onHoverChange?.(this.hovered);
     this.renderer.domElement.style.cursor = this.drag ? 'grabbing' : (hover ? 'pointer' : 'grab');
 
-    // Nearest wild in range
-    let nearest = null, best = APPROACH_RADIUS;
+    // Nearest interactable: butterflies/moths within APPROACH_RADIUS, caterpillars within CATERPILLAR_RADIUS.
+    let nearest = null, nearestKind = null, bestRatio = 1;
     for (const a of this.wilds.values()) {
       const d = Math.hypot(a.group.position.x - this.targetFocus.x, a.group.position.z - this.targetFocus.z);
-      if (d <= best) { best = d; nearest = a; }
+      const ratio = d / APPROACH_RADIUS;
+      if (d <= APPROACH_RADIUS && ratio < bestRatio) { bestRatio = ratio; nearest = a; nearestKind = 'wild'; }
     }
-    const prevNearest = this.nearest;
-    this.nearest = nearest ? nearest.wild.id : null;
-    if (prevNearest !== this.nearest) {
-      const info = nearest ? { id: nearest.wild.id, speciesId: nearest.wild.speciesId, rarity: nearest.wild.rarity, level: nearest.wild.level, calmed: nearest.wild.calmed } : null;
+    for (const a of this.caterpillars.values()) {
+      const d = Math.hypot(a.group.position.x - this.targetFocus.x, a.group.position.z - this.targetFocus.z);
+      const ratio = d / CATERPILLAR_RADIUS;
+      if (d <= CATERPILLAR_RADIUS && ratio < bestRatio) { bestRatio = ratio; nearest = a; nearestKind = 'caterpillar'; }
+    }
+    const nearestId = nearest ? (nearestKind === 'wild' ? nearest.wild.id : nearest.critter.id) : null;
+    const nearestKey = nearest ? `${nearestKind}:${nearestId}:${nearestKind === 'wild' && nearest.wild.calmed ? 1 : 0}` : '';
+    if (nearestKey !== this._nearestKey) {
+      this._nearestKey = nearestKey;
+      this.nearest = nearestId;
+      this.nearestKind = nearestKind;
+      let info = null;
+      if (nearestKind === 'wild' && nearest) {
+        info = { kind: 'wild', id: nearest.wild.id, speciesId: nearest.wild.speciesId, rarity: nearest.wild.rarity, level: nearest.wild.level, calmed: nearest.wild.calmed };
+      } else if (nearestKind === 'caterpillar' && nearest) {
+        info = { kind: 'caterpillar', id: nearest.critter.id, speciesId: nearest.critter.speciesId, rarity: nearest.critter.rarity, level: 0, calmed: false };
+      }
       this.callbacks.onProximity?.(info);
     }
 
     // Choose label target
-    let target = null;
-    let mode = 'near';
-    if (hover && hover.kind === 'companion') {
-      target = this.companion; mode = 'companion-hover';
-    } else if (hover && hover.kind === 'wild' && this.wilds.has(hover.id)) {
-      target = this.wilds.get(hover.id); mode = 'hover';
-    } else if (nearest) {
-      target = nearest; mode = 'near';
-    } else if (this.companion) {
-      target = this.companion; mode = 'companion';
+    let target = null, targetKind = null, mode = 'near';
+    if (hover) {
+      targetKind = hover.kind; mode = 'hover';
+      if (hover.kind === 'companion') target = this.companion;
+      else if (hover.kind === 'wild') target = this.wilds.get(hover.id);
+      else if (hover.kind === 'caterpillar') target = this.caterpillars.get(hover.id);
+      if (!target) targetKind = null;
     }
+    if (!target && nearest) { target = nearest; targetKind = nearestKind; mode = 'near'; }
+    if (!target && this.companion) { target = this.companion; targetKind = 'companion'; mode = 'companion'; }
     if (!target) {
-      this.labelEl.style.display = 'none';
+      if (this.labelEl.style.display !== 'none') this.labelEl.style.display = 'none';
       this.labelKey = '';
       this.ring.visible = false;
       return;
     }
-    if (target instanceof WildAgent) {
-      const w = target.wild, sp = SPECIES_BY_ID[w.speciesId];
-      const key = `${w.id}:${mode}:${w.calmed ? 1 : 0}:${mode === 'hover' ? (best <= APPROACH_RADIUS ? 'ok' : 'far') : 'ok'}`;
+
+    if (targetKind === 'wild') {
+      const w = target.wild, sp = SPECIES_BY_ID[w.speciesId], r = RARITIES[w.rarity];
+      const d = Math.hypot(target.group.position.x - this.targetFocus.x, target.group.position.z - this.targetFocus.z);
+      const canInteract = mode === 'near' || d <= APPROACH_RADIUS + 0.8;
+      const key = `wild:${w.id}:${mode}:${w.calmed ? 1 : 0}:${canInteract ? 1 : 0}`;
       if (key !== this.labelKey) {
         this.labelKey = key;
-        const r = RARITIES[w.rarity];
-        const canInteract = mode === 'near' || (mode === 'hover' && Math.hypot(target.group.position.x - this.targetFocus.x, target.group.position.z - this.targetFocus.z) <= APPROACH_RADIUS + 0.8);
         this.labelEl.className = `world-label rarity-${w.rarity}${w.calmed ? ' calmed' : ''}`;
-        this.labelEl.innerHTML = `
-          <span class="wl-gem" style="--c:${r.color}"></span>
-          <span class="wl-name">${sp.name}</span>
-          <span class="wl-lv">Lv.${w.level}</span>
-          <span class="wl-rar">${w.calmed ? 'Calmed' : r.name}</span>
-          ${canInteract ? '<span class="wl-key">E</span>' : '<span class="wl-hint">glide closer</span>'}`;
+        this.labelEl.innerHTML = `<span class="wl-gem" style="--c:${r.color}"></span><span class="wl-name">${sp.name}</span><span class="wl-lv">Lv.${w.level}</span><span class="wl-rar">${w.calmed ? 'Calmed' : r.name}</span>${canInteract ? '<span class="wl-key">E</span>' : '<span class="wl-hint">glide closer</span>'}`;
       }
-      // project anchor
-      const anchor = target.group.position.clone(); anchor.y += 1.05 + target.rig.baseScale * 0.35;
-      this._placeLabel(anchor);
-      // ring
-      const rr = RARITIES[target.wild.rarity];
-      this.ring.material.color.set(rr.color);
+      _tmpAnchor.copy(target.group.position); _tmpAnchor.y += 1.05 + target.rig.baseScale * 0.35;
+      this._placeLabel(_tmpAnchor);
+      this.ring.material.color.set(r.color);
       this.ring.visible = true;
       this.ring.position.set(target.group.position.x, Math.max(terrainHeight(target.group.position.x, target.group.position.z), WATER_Y) + 0.07, target.group.position.z);
-      const s = 1.25 + Math.sin(time * 4.2) * 0.09;
-      this.ring.scale.set(s, s, s);
+      const sc = 1.25 + Math.sin(time * 4.2) * 0.09;
+      this.ring.scale.set(sc, sc, sc);
       this.ring.material.opacity = 0.62 + Math.sin(time * 4.2) * 0.16;
-    } else if (target instanceof CompanionAgent) {
+    } else if (targetKind === 'caterpillar') {
+      const cr = target.critter, sp = SPECIES_BY_ID[cr.speciesId], r = RARITIES[cr.rarity];
+      const d = Math.hypot(target.group.position.x - this.targetFocus.x, target.group.position.z - this.targetFocus.z);
+      const canInteract = mode === 'near' || d <= CATERPILLAR_RADIUS + 0.8;
+      const key = `cat:${cr.id}:${mode}:${canInteract ? 1 : 0}`;
+      if (key !== this.labelKey) {
+        this.labelKey = key;
+        this.labelEl.className = `world-label cat-label rarity-${cr.rarity}`;
+        this.labelEl.innerHTML = `<span class="wl-emoji">🐛</span><span class="wl-name">${sp.name}</span><span class="wl-rar">Caterpillar${sp.kind === 'moth' ? ' · Moth' : ''}</span><span class="wl-lv">${r.name}</span>${canInteract ? '<span class="wl-key">E</span>' : '<span class="wl-hint">glide closer</span>'}`;
+      }
+      _tmpAnchor.copy(target.group.position); _tmpAnchor.y += 0.9;
+      this._placeLabel(_tmpAnchor);
+      this.ring.material.color.set('#b8f27a');
+      this.ring.visible = true;
+      this.ring.position.set(target.group.position.x, terrainHeight(target.group.position.x, target.group.position.z) + 0.06, target.group.position.z);
+      const sc = 0.95 + Math.sin(time * 4.2) * 0.07;
+      this.ring.scale.set(sc, sc, sc);
+      this.ring.material.opacity = 0.6 + Math.sin(time * 4.2) * 0.16;
+    } else if (targetKind === 'companion') {
       const sp = SPECIES_BY_ID[target.bf.speciesId];
       if (this.labelKey !== 'companion') {
         this.labelKey = 'companion';
@@ -1631,14 +2022,14 @@ export class MeadowWorld {
         this.labelEl.className = `world-label companion rarity-${target.bf.rarity}`;
         this.labelEl.innerHTML = `<span class="wl-gem" style="--c:${r.color}"></span><span class="wl-name">${sp.name}</span><span class="wl-rar">Set out</span>`;
       }
-      const anchor = target.group.position.clone(); anchor.y += 1.0 + target.rig.baseScale * 0.32;
-      this._placeLabel(anchor);
+      _tmpAnchor.copy(target.group.position); _tmpAnchor.y += 1.0 + target.rig.baseScale * 0.32;
+      this._placeLabel(_tmpAnchor);
       this.ring.visible = false;
     }
   }
 
   _placeLabel(anchor) {
-    const v = anchor.clone().project(this.camera);
+    const v = _tmpVec.copy(anchor).project(this.camera);
     const visible = v.z < 1 && v.x > -1.08 && v.x < 1.08 && v.y > -1.1 && v.y < 1.12;
     if (!visible) { this.labelEl.style.display = 'none'; return; }
     const x = (v.x * 0.5 + 0.5) * this.viewW;
@@ -1647,17 +2038,76 @@ export class MeadowWorld {
     this.labelEl.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) translate(-50%, -100%)`;
   }
 
+  _autoAdjustQuality(fps) {
+    const now = performance.now();
+    const p = this.perf;
+    p.cooldown = Math.max(0, p.cooldown - 0.6);
+    if (fps < 30) p.lowFor += 0.95;
+    else if (fps < 52) p.lowFor += 0.6;
+    else p.lowFor = Math.max(0, p.lowFor - 0.35);
+    if (fps >= 57) p.highFor += 0.6;
+    else p.highFor = Math.max(0, p.highFor - 0.4);
+    const tier = this.tierName;
+
+    // Downgrades protect the 30 fps floor first, aiming for a smooth 60.
+    if (tier === 'high' && p.lowFor >= 1.2) {
+      this._applyTier('balanced');
+      p.lockUntil = now + 45000; p.lowFor = 0; p.highFor = 0; p.cooldown = 2.5;
+      p.avoidHighUntil = now + 300000; // don't retry a failing High tier every minute
+      return;
+    }
+    if (tier === 'balanced' && (p.lowFor >= 1.2 || fps < 32)) {
+      this._applyTier('low');
+      p.lockUntil = now + 30000; p.lowFor = 0; p.highFor = 0; p.cooldown = 2.5;
+      p.avoidBalancedUntil = now + 180000; // give Performance a long, stable run
+      return;
+    }
+    if (now < p.lockUntil) return;
+    // Upgrades only after sustained near-60 performance, a cool-down lock and no recent failure.
+    if (tier === 'low' && p.highFor >= 5.0 && now >= p.avoidBalancedUntil) {
+      this._applyTier('balanced');
+      p.lockUntil = now + 12000; p.lowFor = 0; p.highFor = 0; p.cooldown = 2.5;
+    } else if (tier === 'balanced' && p.highFor >= 4.0 && now >= p.avoidHighUntil) {
+      this._applyTier('high');
+      p.lockUntil = now + 12000; p.lowFor = 0; p.highFor = 0; p.cooldown = 2.5;
+    }
+  }
+
   _tick() {
-    const dt = Math.min(this.clock.getDelta(), 0.05);
+    const rawDt = this.clock.getDelta();
+    const dt = Math.min(rawDt, 0.05);
+    this.frameCount += 1;
     this.time += dt;
     const t = this.time;
+    const q = this.quality;
+
+    // Frame-rate sampling for the adaptive quality controller.
+    const perf = this.perf;
+    perf.acc += rawDt; perf.frames += 1;
+    if (perf.acc >= 0.6) {
+      const fps = perf.frames / perf.acc;
+      perf.fps = perf.fps ? perf.fps * 0.45 + fps * 0.55 : fps;
+      perf.frames = 0; perf.acc = 0;
+      if (this.monitor && !document.hidden && rawDt < 0.4) this._autoAdjustQuality(perf.fps);
+    }
+    const activeQ = this.quality;
+    this.doSparkles = (this.frameCount % activeQ.sparkleEvery) === 0;
+
     this._updateEcology(dt, t);
     this._updateCamera(dt, t);
     for (const a of this.wilds.values()) a.update(dt, t);
+    if (this.caterpillars.size) for (const a of this.caterpillars.values()) a.update(dt, t);
     if (this.companion) this.companion.update(dt, t);
     this._updateInteractions(t);
     this.sky.position.copy(this.camera.position).setY(0);
-    this.composer.render();
+
+    // Dynamic shadows update every frame on high, every other frame on balanced.
+    if (activeQ.shadows) {
+      this.renderer.shadowMap.needsUpdate = activeQ.shadowEvery === 1 || (this.frameCount % activeQ.shadowEvery) === 0;
+    }
+    this.renderer.info.reset();
+    if (this.useComposer) this.composer.render();
+    else this.renderer.render(this.scene, this.camera);
   }
 
   // ---- debug / dev ---------------------------------------------------------

@@ -120,6 +120,27 @@ class SoundKit {
   }
   defeat() { [440, 392, 329.6, 261.6].forEach((f, i) => this.tone(f, 0.35, { type: 'triangle', gain: 0.12, delay: i * 0.16 })); }
   dust() { this.noise(0.35, { gain: 0.16, freq: 700, sweep: -400, q: 0.7 }); }
+
+  // ---- caterpillar nursery ---------------------------------------------------
+  pickup() {
+    this.noise(0.22, { gain: 0.1, freq: 900, sweep: 700, q: 0.8 });
+    this.tone(587.3, 0.14, { type: 'triangle', gain: 0.13 });
+    this.tone(880, 0.22, { type: 'sine', gain: 0.11, delay: 0.1 });
+  }
+  munch() {
+    this.noise(0.09, { gain: 0.13, freq: 520, q: 1.5 });
+    this.noise(0.08, { gain: 0.09, freq: 700, q: 1.6, delay: 0.13 });
+    this.tone(330, 0.12, { type: 'triangle', gain: 0.08, delay: 0.04, slide: 70 });
+  }
+  pupate() {
+    [523.25, 659.25, 880, 1174.7].forEach((f, i) => this.tone(f, 0.34, { type: 'sine', gain: 0.13, delay: i * 0.09 }));
+    this.sparkle();
+  }
+  emerge() {
+    [523.25, 783.99, 1046.5, 1318.5, 1568].forEach((f, i) => this.tone(f, 0.38, { type: 'triangle', gain: 0.14, delay: i * 0.085 }));
+    this.tone(2093, 0.6, { type: 'sine', gain: 0.07, delay: 0.42 });
+    this.sparkle();
+  }
 }
 
 export const sfx = new SoundKit();

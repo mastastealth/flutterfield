@@ -259,7 +259,189 @@ export const SPECIES = [
       palette: { base1: '#163030', base2: '#0a1616', accent: '#27ddb6', dark: '#040a0a', light: '#ffefb0', spot: '#ffd45c', glow: '#4af0d0' },
     },
   },
+
+  // =====================================================================
+  // MOTHS — ten real-life night-shift flutterers (and day-flying show-offs)
+  // =====================================================================
+  {
+    id: 'white-ermine',
+    name: 'White Ermine',
+    latin: 'Spilosoma lubricipeda',
+    kind: 'moth', rarity: 'common',
+    base: { hp: 48, atk: 42, def: 44, spd: 44 },
+    signature: { name: 'Ermine Flurry', power: 52, acc: 0.97, desc: 'A snow-white flurry with a surprising amount of fluff behind it.' },
+    desc: 'A snow-white charmer in a coat of black polka dots. Looks like a tiny ermine stole that learned to fly.',
+    fact: 'Its famously furry caterpillars feed on docks and nettles.',
+    art: {
+      shape: 'classic', pattern: 'ermine', scale: 1.04, icon: '🤍', fuzzy: true, antenna: 'feather',
+      palette: { base1: '#fffdf6', base2: '#f1ede0', accent: '#3b3b41', dark: '#25252b', light: '#ffffff', spot: '#2d2d33', glow: '#fff2d0' },
+    },
+  },
+  {
+    id: 'common-quaker',
+    name: 'Common Quaker',
+    latin: 'Orthosia cerasi',
+    kind: 'moth', rarity: 'common',
+    base: { hp: 46, atk: 44, def: 40, spd: 46 },
+    signature: { name: 'Quaker Shake', power: 52, acc: 0.98, desc: 'A gentle, Quakerly shimmy that somehow knocks the foe sideways.' },
+    desc: 'A sober, soft-winged moth in toast-and-cocoa tones. Early in the year it shrugs off frost like it is nothing.',
+    fact: 'One of the first moths to emerge in late winter, flying on mild nights.',
+    art: {
+      shape: 'classic', pattern: 'quaker', scale: 1.02, icon: '🪵', fuzzy: true, antenna: 'feather',
+      palette: { base1: '#bfa47f', base2: '#806649', accent: '#4a392a', dark: '#2e231a', light: '#f1e3c6', spot: '#d6b98d', glow: '#d8b689' },
+    },
+  },
+  {
+    id: 'rosy-maple',
+    name: 'Rosy Maple Moth',
+    latin: 'Dryocampa rubicunda',
+    kind: 'moth', rarity: 'uncommon',
+    base: { hp: 52, atk: 50, def: 48, spd: 48 },
+    signature: { name: 'Rosy Ruffle', power: 58, acc: 0.96, desc: 'A puff of candy-floss pink that leaves the foe oddly charmed.' },
+    desc: 'The fluffy sweetheart of the moth world: raspberry-pink and butter-yellow from antennae to wingtips. Too cute to resist.',
+    fact: 'In its green-striped caterpillar stage it is known as the mapleworm, and it munches maple leaves.',
+    art: {
+      shape: 'classic', pattern: 'rosymaple', scale: 1.02, icon: '🌸', fuzzy: true, antenna: 'feather',
+      palette: { base1: '#ffd35c', base2: '#ffc43d', accent: '#f06a9a', dark: '#6b2d40', light: '#fff1f6', spot: '#ff8fb6', glow: '#ffd1dd' },
+    },
+  },
+  {
+    id: 'garden-tiger',
+    name: 'Garden Tiger Moth',
+    latin: 'Arctia caja',
+    kind: 'moth', rarity: 'uncommon',
+    base: { hp: 56, atk: 52, def: 46, spd: 46 },
+    signature: { name: 'Tiger Tantrum', power: 59, acc: 0.95, desc: 'Flashes scarlet hindwings, then delivers a startlingly fluffy headbutt.' },
+    desc: "Chocolate forewings marbled in cream, with scarlet-and-blue flashy knickers underneath. A walking 'do not eat me' sign.",
+    fact: 'When startled it flashes its bright hindwings and can even make a squeaking hiss.',
+    art: {
+      shape: 'classic', pattern: 'gardentiger', scale: 1.08, icon: '🧸', fuzzy: true, antenna: 'feather',
+      palette: { base1: '#5b3d2e', base2: '#34221a', accent: '#f0e2c4', dark: '#1c110d', light: '#fff5e1', spot: '#e0502f', glow: '#ff9966' },
+    },
+  },
+  {
+    id: 'luna-moth',
+    name: 'Luna Moth',
+    latin: 'Actias luna',
+    kind: 'moth', rarity: 'rare',
+    base: { hp: 56, atk: 58, def: 48, spd: 60 },
+    signature: { name: 'Luna Drift', power: 63, acc: 0.96, desc: 'Glides on moonlit wings and bonks the foe with improbable grace.' },
+    desc: 'A ghostly lime-green night flyer with sweeping tails and golden eyespots. Adults live only about a week — all the more reason to treasure one.',
+    fact: 'Its long hindwing tails spin as it flies, confusing bat echolocation.',
+    art: {
+      shape: 'swallowtail', pattern: 'luna', scale: 1.16, icon: '🌙', fuzzy: true, antenna: 'feather',
+      palette: { base1: '#b9f18c', base2: '#6dce7b', accent: '#3d8f5e', dark: '#1e4a3a', light: '#f7ffd9', spot: '#f2d15b', glow: '#b6ff9c' },
+    },
+  },
+  {
+    id: 'deaths-head',
+    name: "Death's-head Hawkmoth",
+    latin: 'Acherontia atropos',
+    kind: 'moth', rarity: 'rare',
+    base: { hp: 60, atk: 62, def: 50, spd: 52 },
+    signature: { name: 'Skull Knock', power: 65, acc: 0.94, desc: 'A heavyweight hawkmoth headbutt with a skull-shaped thud.' },
+    desc: "Europe's largest hawkmoth, dressed in mottled mahogany and mustard. The skull marking on its thorax is theatrical — and it also raids beehives for honey.",
+    fact: 'It can squeak audibly when handled and sneaks into honeybee nests to steal honey.',
+    art: {
+      shape: 'hawk', pattern: 'deathshead', scale: 1.14, icon: '💀', fuzzy: true, antenna: 'feather', bodyMark: 'skull',
+      palette: { base1: '#7b5a3c', base2: '#3d2a1c', accent: '#e7b94c', dark: '#1a110b', light: '#f6e4bd', spot: '#f0c553', glow: '#e8b25a' },
+    },
+  },
+  {
+    id: 'sunset-moth',
+    name: 'Madagascan Sunset Moth',
+    latin: 'Chrysiridia rhipheus',
+    kind: 'moth', rarity: 'epic',
+    base: { hp: 64, atk: 68, def: 56, spd: 64 },
+    signature: { name: 'Prism Parade', power: 69, acc: 0.94, desc: "A dazzling rainbow sweep that leaves sparkles in the foe's eyes." },
+    desc: 'Not a butterfly, despite the daytime habits and outrageous wardrobe. Its wing scales bend light into every colour of a sunset — a living stained-glass window.',
+    fact: 'Its caterpillar spins a silk cocoon and hangs from a thread like a tiny lantern before emerging.',
+    art: {
+      shape: 'swallowtail', pattern: 'sunset', scale: 1.2, icon: '🌈', fuzzy: true, antenna: 'feather',
+      palette: { base1: '#1ed7a0', base2: '#0e8f8a', accent: '#ffb02e', dark: '#0b1c20', light: '#fff2b8', spot: '#ff4d6d', glow: '#ffcf5c' },
+    },
+  },
+  {
+    id: 'comet-moth',
+    name: 'Comet Moth',
+    latin: 'Argema mittrei',
+    kind: 'moth', rarity: 'epic',
+    base: { hp: 66, atk: 66, def: 58, spd: 62 },
+    signature: { name: 'Comet Tail', power: 69, acc: 0.93, desc: 'Sweeps in trailing streamers of gold and leaves a comet-shaped bruise.' },
+    desc: 'A huge Madagascan moon moth in marmalade-orange and rose, trailing long ribbon tails like a comet that forgot to stop glowing. Males can span nearly a foot.',
+    fact: 'Adults cannot feed, so they live only a few days — entirely devoted to finding a mate.',
+    art: {
+      shape: 'swallowtail', pattern: 'comet', scale: 1.22, icon: '☄️', fuzzy: true, antenna: 'feather',
+      palette: { base1: '#ffc94a', base2: '#f58b3e', accent: '#f0627e', dark: '#5a2418', light: '#fff4d6', spot: '#ef4d6c', glow: '#ffd67a' },
+    },
+  },
+  {
+    id: 'atlas-moth',
+    name: 'Atlas Moth',
+    latin: 'Attacus atlas',
+    kind: 'moth', rarity: 'legendary',
+    base: { hp: 82, atk: 80, def: 70, spd: 60 },
+    signature: { name: 'Atlas Avalanche', power: 76, acc: 0.92, desc: 'A wing-wide slam with the weight of a whole atlas behind it.' },
+    desc: 'One of the largest moths on Earth, with a wingspan to make birds think twice. Its wingtips wear a pair of snake heads to scare off trouble.',
+    fact: 'In Taiwan its strong silk cocoons are used as tiny purses; the adult moth has no mouth and lives only to breed.',
+    art: {
+      shape: 'birdwing', pattern: 'atlas', scale: 1.28, icon: '🐍', fuzzy: true, antenna: 'feather',
+      palette: { base1: '#b95b2e', base2: '#6e2d1c', accent: '#f1dfb9', dark: '#23110c', light: '#fff1d6', spot: '#f7e8c8', glow: '#ff9d5c' },
+    },
+  },
+  {
+    id: 'white-witch',
+    name: 'White Witch Moth',
+    latin: 'Thysania agrippina',
+    kind: 'moth', rarity: 'legendary',
+    base: { hp: 78, atk: 82, def: 64, spd: 68 },
+    signature: { name: 'Witchlight Hex', power: 75, acc: 0.92, desc: 'A pale flicker, a whispered hex, and a wallop like a moonlit paper aeroplane.' },
+    desc: "The largest wingspan of any moth — up to a foot across — drifting through the night like a scrap of enchanted parchment. Its zigzag markings are said to ward off hexes.",
+    fact: 'Also called the ghost moth or Mexican white witch; its caterpillars feed on legume trees.',
+    art: {
+      shape: 'classic', pattern: 'whitewitch', scale: 1.3, icon: '🕯️', fuzzy: true, antenna: 'feather',
+      palette: { base1: '#fbf7ee', base2: '#ded5c4', accent: '#2d2a35', dark: '#17151d', light: '#ffffff', spot: '#d9c18e', glow: '#fff1d0' },
+    },
+  },
 ];
+
+// ---------------------------------------------------------------------------
+// Caterpillar nursery recipes + host plants, one for every species
+// ---------------------------------------------------------------------------
+const CATERPILLAR_INFO = {
+  'cabbage-white': { host: 'Cabbage leaves', cat: { body: '#8fc85a', band: '#f2df68', accent: '#4d7a34', style: 'spotted' } },
+  'orange-sulphur': { host: 'Clover and alfalfa', cat: { body: '#7ac15c', band: '#efd260', accent: '#3f7a3f', style: 'striped' } },
+  'meadow-brown': { host: 'Meadow grasses', cat: { body: '#b8a46a', band: '#7c6b44', accent: '#e8d8a5', style: 'striped' } },
+  'painted-lady': { host: 'Thistles and nettles', cat: { body: '#5c564e', band: '#f0cc5c', accent: '#cfd3c0', style: 'striped' } },
+  'red-admiral': { host: 'Stinging nettles', cat: { body: '#403a36', band: '#f0d78a', accent: '#d9c27a', style: 'spotted' } },
+  'viceroy': { host: 'Willow and poplar', cat: { body: '#c9c3a8', band: '#6a6455', accent: '#f4f0dd', style: 'horned' } },
+  'common-blue': { host: "Bird's-foot trefoil", cat: { body: '#8fcf6a', band: '#e5f0a8', accent: '#f08a9a', style: 'smooth' } },
+  'monarch': { host: 'Milkweed', cat: { body: '#f4e36a', band: '#1f1d1a', accent: '#fff6d8', style: 'banded' } },
+  'tiger-swallowtail': { host: 'Magnolia and cherry', cat: { body: '#7fc456', band: '#1f2a1a', accent: '#f2a541', style: 'eyespot' } },
+  'blue-morpho': { host: 'Inga and pea family', cat: { body: '#c98d6c', band: '#7a4a38', accent: '#f2d6a2', style: 'fuzzy' } },
+  'purple-emperor': { host: 'Willow and sallow', cat: { body: '#8fc86c', band: '#e8d58c', accent: '#e0a1b0', style: 'horned' } },
+  'peacock': { host: 'Nettles and hops', cat: { body: '#2b2a2d', band: '#f4f0e4', accent: '#e8c34e', style: 'spotted' } },
+  'rajah-brooke': { host: 'Aristolochia pipevine', cat: { body: '#6d4a3a', band: '#e9dec5', accent: '#ce9a62', style: 'spotted' } },
+  'kaiser-i-hind': { host: 'Magnolia leaves', cat: { body: '#8fcf6a', band: '#e9efb0', accent: '#f2c64d', style: 'smooth' } },
+  'queen-alexandra': { host: 'Aristolochia pipevine', cat: { body: '#6b4a3d', band: '#e8d9b8', accent: '#caa06a', style: 'banded' } },
+  'white-ermine': { host: 'Dock and nettles', cat: { body: '#6a5848', band: '#3a2f27', accent: '#f7efe0', style: 'fuzzy' } },
+  'common-quaker': { host: 'Oak and willow', cat: { body: '#8bb35a', band: '#c9dd8f', accent: '#5c7f3a', style: 'striped' } },
+  'rosy-maple': { host: 'Maple leaves', cat: { body: '#9fcd6a', band: '#ef7fa4', accent: '#27351f', style: 'spotted' } },
+  'garden-tiger': { host: 'Dandelion and dock', cat: { body: '#4a3b31', band: '#d3b48c', accent: '#f3e8d8', style: 'fuzzy' } },
+  'luna-moth': { host: 'Walnut and birch', cat: { body: '#8bd066', band: '#f0d16b', accent: '#e7534f', style: 'spotted' } },
+  'deaths-head': { host: 'Potato and nightshade', cat: { body: '#d9cf62', band: '#7a5b35', accent: '#4b3a22', style: 'horned' } },
+  'sunset-moth': { host: 'Omphalea leaves', cat: { body: '#f2e9d8', band: '#2e2b2f', accent: '#e5b43c', style: 'banded' } },
+  'comet-moth': { host: 'Eugenia and tapia', cat: { body: '#7bd36b', band: '#ffe27a', accent: '#ef5e72', style: 'spotted' } },
+  'atlas-moth': { host: 'Cinnamon and citrus', cat: { body: '#a6d47a', band: '#f0f5e3', accent: '#dbe8cf', style: 'spotted' } },
+  'white-witch': { host: 'Senna and Cassia', cat: { body: '#e9e1d0', band: '#33313a', accent: '#bca879', style: 'banded' } },
+};
+
+for (const s of SPECIES) {
+  s.kind = s.kind || 'butterfly';
+  const info = CATERPILLAR_INFO[s.id] || { host: 'Meadow leaves', cat: { body: '#9ccf6e', band: '#f0dd80', accent: '#4e7a41', style: 'striped' } };
+  s.host = info.host;
+  s.caterpillar = info.cat;
+}
 
 export const SPECIES_BY_ID = Object.fromEntries(SPECIES.map((s) => [s.id, s]));
 
@@ -267,6 +449,13 @@ export const SPECIES_BY_RARITY = RARITY_ORDER.reduce((acc, r) => {
   acc[r] = SPECIES.filter((s) => s.rarity === r);
   return acc;
 }, {});
+
+export const SPECIES_BY_KIND = {
+  butterfly: SPECIES.filter((s) => s.kind === 'butterfly'),
+  moth: SPECIES.filter((s) => s.kind === 'moth'),
+};
+export const KIND_LABEL = { butterfly: 'Butterfly', moth: 'Moth' };
+export const TOTAL_SPECIES = SPECIES.length;
 
 // ---------------------------------------------------------------------------
 // Small utilities
@@ -479,14 +668,14 @@ export const QUIPS = {
     'The nectar cup is empty. Should have sipped earlier.',
   ],
   win: [
-    'Victory! The wild butterfly is worn out and calmed.',
+    'Victory! The wild flutterer is worn out and calmed.',
     'A flutteringly fine win!',
     'The meadow erupts in tiny, silent applause.',
   ],
   lose: [
-    'Oh, wings! Your butterfly needs a rest.',
-    'Defeat — but every butterfly learns from a tumble.',
-    'The wild butterfly prevails. Time for a snack and a rematch.',
+    'Oh, wings! Your critter needs a rest.',
+    'Defeat — but every flier learns from a tumble.',
+    'The wild flutterer prevails. Time for a snack and a rematch.',
   ],
   start: [
     'A wild {d} flutters into the ring!',
