@@ -1,0 +1,1188 @@
+// ---------------------------------------------------------------------------
+// Flutterfield — game orchestration & interface
+// ---------------------------------------------------------------------------
+import '@fontsource-variable/fraunces/wght.css';
+import '@fontsource-variable/outfit/wght.css';
+import './style.css';
+import { MeadowWorld, POND, BOUNDS_RADIUS } from './scene.js';
+import {
+  SPECIES, SPECIES_BY_ID, SPECIES_BY_RARITY, RARITIES, RARITY_ORDER, STAT_LABELS,
+  createWild, rollRarity, getStats, getSpecies, getRarity, catchChance, xpNeeded, pick, rand,
+} from './data.js';
+import {
+  state, loadState, bus, DOCK_MAX, FEED_COST, FEED_ENERGY, FEED_XP, FEED_BOND, BATTLE_ENERGY,
+  getDock, getReserve, getCompanion, getButterfly, markSeen, addCaught, feedButterfly, toggleDock,
+  toggleCompanion, spendBattleEnergy, discoveredCount, seenCount, resetGame, setSound,
+  xpInfo,
+} from './state.js';
+import { renderPortrait, PortraitLoop, raritySparkleCss, drawButterfly } from './art.js';
+import { sfx } from './audio.js';
+import { Battle } from './battle.js';
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+const TARGET_WILDS = 18;
+const MAP_SIZE = 168, MAP_C = 84, MAP_R = 82, MAP_SCALE = MAP_R / 46;
+const STAT_MAX = { hp: 680, atk: 420, def: 340, spd: 360 };
+const FEED_BOND_DISPLAY = FEED_BOND;
+const GUIDE_HINTS = {
+  common: 'Likely fluttering near the meadow entrance.',
+  uncommon: 'Try the middle distance, among the flower drifts.',
+  rare: 'Rarer wings keep to the farther flowers.',
+  epic: 'Search the far corners of the meadow for a flash of colour.',
+  legendary: 'Legends gather far out — near the old pond and beyond.',
+};
+
+let world = null;
+let started = false;
+let activeModal = null;
+let activeBattle = null;
+let popoverId = null;
+let respawnQueue = [];
+let helpResetArmed = false;
+let lastMapDraw = 0;
+const els = {};
+
+// ===========================================================================
+// Boot
+// ===========================================================================
+function init() {
+  loadState();
+  sfx.setEnabled(state.sound);
+  Object.assign(els, {
+    hud: $('#hud'), minimap: $('#minimap'), hints: $('#control-hints'), dock: $('#dock'),
+    dockSlots: $('#dock-slots'), dockCount: $('#dock-count'), dockSub: $('#dock-sub'),
+    popover: $('#bf-popover'), prompt: $('#approach-prompt'), modalRoot: $('#modal-root'),
+    battleRoot: $('#battle-root'), toastStack: $('#toast-stack'), mapCanvas: $('#minimap-canvas'),
+    startScreen: $('#start-screen'), soundOn: $('#sound-on-icon'), soundOff: $('#sound-off-icon'),
+  });
+
+  world = new MeadowWorld($('#scene-container'), {
+    onWildApproach: (id) => { if (started && !activeModal && !activeBattle) openEncounter(id); },
+    onFarWild: () => {
+      sfx.click();
+      showToast('Flutter a little closer — the glowing ring shows you\'re in range.', 'warn', '🧭');
+    },
+    onCompanionClick: (id) => { if (started && !activeModal && !activeBattle) openPopover(id); },
+    onProximity: (info) => renderApproachPrompt(info),
+    onHoverChange: () => {},
+  });
+  world.start();
+  world.setAttract(true);
+  world.setInputEnabled(false);
+  if (getCompanion()) world.setCompanion(getCompanion());
+
+  spawnInitialWilds();
+  bindStaticEvents();
+  updateHUD();
+  renderDock();
+  updateSoundUI();
+  updateDockOffset();
+  requestAnimationFrame(uiLoop);
+  if (import.meta.env && import.meta.env.DEV) {
+    window.__ff = {
+      world, openEncounter, openAviary, openHelp, showToast,
+      get state() { return state; }, get modal() { return activeModal; }, get battle() { return activeBattle; },
+    };
+  }
+}
+
+// ===========================================================================
+// Wild butterfly population
+// ===========================================================================
+function speciesOfRarity(rarity) {
+  return SPECIES_BY_RARITY[rarity]?.length ? SPECIES_BY_RARITY[rarity] : SPECIES_BY_RARITY.common;
+}
+
+function spawnInitialWilds() {
+  const plan = [
+    { sp: 'cabbage-white' }, { sp: 'orange-sulphur' }, { sp: 'meadow-brown' },
+    { sp: 'cabbage-white' }, { sp: 'orange-sulphur' }, { sp: 'meadow-brown' },
+    { sp: 'painted-lady' }, { sp: 'red-admiral' }, { sp: 'viceroy' }, { sp: 'common-blue' },
+    { sp: 'monarch' }, { sp: 'tiger-swallowtail' }, { sp: 'blue-morpho' }, { sp: 'monarch' },
+    { sp: 'purple-emperor' }, { sp: 'peacock' }, { sp: 'rajah-brooke' },
+    { sp: 'kaiser-i-hind', preferPond: true }, { sp: 'queen-alexandra', preferPond: true },
+  ];
+  for (const item of plan) {
+    const wild = createWild(item.sp);
+    world.spawnWild(wild, { preferPond: item.preferPond });
+  }
+}
+
+function scheduleRespawn(delay = 6500) {
+  respawnQueue.push({ at: performance.now() + delay + Math.random() * 3500, rarity: rollRarity() });
+}
+
+function uiLoop(now) {
+  requestAnimationFrame(uiLoop);
+  if (!started) return;
+  if (!activeModal && !activeBattle && now - lastMapDraw > 80) {
+    drawMinimap();
+    lastMapDraw = now;
+  }
+  for (let i = respawnQueue.length - 1; i >= 0; i -= 1) {
+    const item = respawnQueue[i];
+    if (now >= item.at) {
+      if (activeBattle) break;
+      if (world.getWildCount() < TARGET_WILDS) {
+        respawnQueue.splice(i, 1);
+        const sp = pick(speciesOfRarity(item.rarity));
+        world.spawnWild(createWild(sp));
+      }
+    }
+  }
+  if (!activeBattle && respawnQueue.length === 0 && world.getWildCount() < TARGET_WILDS) {
+    scheduleRespawn(3200);
+  }
+}
+
+function resetWildPopulation() {
+  respawnQueue = [];
+  for (const id of [...world.wilds.keys()]) world.removeWild(id);
+  spawnInitialWilds();
+}
+
+// ===========================================================================
+// HUD / dock / popover
+// ===========================================================================
+function updateSoundUI() {
+  els.soundOn.hidden = !state.sound;
+  els.soundOff.hidden = state.sound;
+  $('#sound-btn').setAttribute('aria-pressed', String(state.sound));
+  $('#sound-btn').title = state.sound ? 'Sound on — click to mute' : 'Sound off — click to unmute';
+}
+
+function updateHUD() {
+  $('#nectar-count').textContent = state.nectar;
+  $('#caught-count').textContent = state.collection.length;
+  $('#species-count').textContent = ` / ${SPECIES.length}`;
+  const reserveCount = getReserve().length;
+  $('#aviary-btn').title = `Open your aviary — ${getDock().length} in dock, ${reserveCount} in reserve`;
+  updateSoundUI();
+  updateDockOffset();
+}
+
+function updateDockOffset() {
+  if (!els.dock) return;
+  const h = els.dock.offsetHeight || 134;
+  document.documentElement.style.setProperty('--dock-h', `${h + 16}px`);
+}
+
+function statPct(key, value) {
+  return Math.max(8, Math.min(100, Math.round((value / STAT_MAX[key]) * 100)));
+}
+
+function energyBarHTML(bf, compact = false) {
+  const low = bf.energy < 30 ? ' data-low="1"' : '';
+  return `<div class="pop-bar-row"><span class="pop-bar-label">⚡ Energy</span><div class="bar-track"><div class="bar-fill energy" style="width:${Math.max(0, Math.min(100, bf.energy))}%"${low}></div></div><span class="pop-bar-val">${bf.energy} / 100</span></div>`;
+}
+
+function renderDock() {
+  if (!els.dockSlots) return;
+  const dock = getDock();
+  els.dockCount.textContent = `${dock.length} / ${DOCK_MAX}`;
+  els.dockSub.textContent = dock.length === 0
+    ? 'Catch a butterfly to fill your dock of five.'
+    : dock.length >= DOCK_MAX
+      ? 'Dock full — new catches settle into your aviary.'
+      : 'Tap a butterfly to feed it or set it out.';
+  let html = '';
+  for (let i = 0; i < DOCK_MAX; i += 1) {
+    const bf = dock[i];
+    if (!bf) {
+      html += `<button class="dock-slot empty" type="button" data-empty="1" aria-label="Empty dock slot"><span class="slot-empty-inner"><span class="slot-plus">+</span><span>Catch me</span></span></button>`;
+      continue;
+    }
+    const sp = getSpecies(bf), rarity = getRarity(bf);
+    const isOut = state.companionId === bf.id;
+    const sparks = rarity.sparkle > 0
+      ? `<span class="slot-sparkles" aria-hidden="true">${raritySparkleCss(rarity, bf.seed).map((s) => `<i style="${s}"></i>`).join('')}</span>`
+      : '';
+    html += `<button class="dock-slot filled rarity-${bf.rarity}${popoverId === bf.id ? ' active' : ''}" type="button" data-id="${bf.id}" aria-label="${sp.name}, level ${bf.level}, ${rarity.name}" title="${sp.name} · Lv. ${bf.level} · ${rarity.name}">
+      ${sparks}
+      <canvas class="slot-portrait" data-slot-portrait="${bf.id}"></canvas>
+      <span class="slot-lv">Lv.${bf.level}</span>
+      <span class="slot-gem" aria-hidden="true"></span>
+      <span class="slot-energy" aria-hidden="true"><span style="width:${Math.max(0, Math.min(100, bf.energy))}%"${bf.energy < 30 ? ' data-low="1"' : ''}></span></span>
+      ${isOut ? '<span class="slot-out">Set out</span>' : ''}
+    </button>`;
+  }
+  els.dockSlots.innerHTML = html;
+  $$('.slot-portrait', els.dockSlots).forEach((c) => {
+    const bf = getButterfly(c.dataset.slotPortrait);
+    if (!bf) return;
+    const r = getRarity(bf);
+    renderPortrait(c, bf, { fill: 0.94, offsetY: -2, sparkles: r.sparkle > 0 ? r.sparkle * 3 : 0, time: 0.9 + r.sparkle * 0.4 });
+  });
+  updateDockOffset();
+  if (popoverId) {
+    if (dock.some((b) => b.id === popoverId)) { renderPopover(); positionPopover(); } else closePopover(true);
+  }
+}
+
+function openPopover(id) {
+  const bf = getButterfly(id);
+  if (!bf || !state.dock.includes(id)) return;
+  if (popoverId === id) { closePopover(); return; }
+  popoverId = id;
+  sfx.unlock(); sfx.open();
+  els.popover.hidden = false;
+  renderPopover();
+  positionPopover();
+  $$('.dock-slot.filled', els.dockSlots).forEach((s) => s.classList.toggle('active', s.dataset.id === id));
+}
+
+function closePopover(silent = false) {
+  if (popoverId == null && els.popover.hidden) return;
+  popoverId = null;
+  els.popover.hidden = true;
+  els.popover.innerHTML = '';
+  $$('.dock-slot.active', els.dockSlots).forEach((s) => s.classList.remove('active'));
+  if (!silent) sfx.close();
+}
+
+function positionPopover() {
+  if (!popoverId || els.popover.hidden) return;
+  const pop = els.popover;
+  if (window.innerWidth <= 760) {
+    pop.style.left = '10px'; pop.style.top = '70px'; pop.style.bottom = 'auto';
+    return;
+  }
+  pop.style.left = '0px'; pop.style.top = 'auto'; pop.style.bottom = '120px';
+  const slot = $(`.dock-slot.filled[data-id="${popoverId}"]`, els.dockSlots);
+  const pr = pop.getBoundingClientRect();
+  let left = window.innerWidth / 2 - pr.width / 2;
+  if (slot) {
+    const r = slot.getBoundingClientRect();
+    left = r.left + r.width / 2 - pr.width / 2;
+  }
+  left = Math.max(12, Math.min(window.innerWidth - pr.width - 12, left));
+  pop.style.left = `${Math.round(left)}px`;
+  const dockRect = els.dock.getBoundingClientRect();
+  pop.style.bottom = `${Math.max(12, Math.round(window.innerHeight - dockRect.top + 14))}px`;
+}
+
+function renderPopover() {
+  if (!popoverId) return;
+  const bf = getButterfly(popoverId);
+  if (!bf) { closePopover(true); return; }
+  const sp = getSpecies(bf), rarity = getRarity(bf), stats = getStats(bf), xp = xpInfo(bf);
+  const isOut = state.companionId === bf.id;
+  const full = bf.energy >= 100;
+  const noNectar = state.nectar < FEED_COST;
+  const feedDisabled = full || noNectar;
+  const feedLabel = full ? 'Full of nectar' : `🍯 Feed Nectar <span style="opacity:.65">· ${FEED_COST}</span>`;
+  const feedTitle = full ? 'Already full of energy' : noNectar ? 'Not enough nectar — win a duel or catch a butterfly first' : 'Restores 30 energy, +16 XP and +5 bond';
+  els.popover.className = `bf-popover rarity-${bf.rarity}`;
+  els.popover.innerHTML = `
+    <button class="pop-close" type="button" aria-label="Close" data-pop-close>×</button>
+    <div class="pop-head">
+      <div class="pop-portrait"><canvas id="pop-canvas"></canvas></div>
+      <div>
+        <div class="pop-title">${sp.name}</div>
+        <div class="pop-latin">${sp.latin}</div>
+        <div class="pop-badges"><span class="rarity-badge rarity-${bf.rarity}">${rarity.name}</span><span class="lv-chip">Lv. ${bf.level}</span>${isOut ? '<span class="avi-tag out">Set out</span>' : ''}</div>
+      </div>
+    </div>
+    <div class="pop-bars">
+      ${energyBarHTML(bf)}
+      <div class="pop-bar-row"><span class="pop-bar-label">✦ Experience</span><div class="bar-track"><div class="bar-fill xp" style="width:${xp.pct}%"></div></div><span class="pop-bar-val">${xp.xp} / ${xp.need}</span></div>
+      <div class="pop-bar-row"><span class="pop-bar-label"><span class="pop-heart">♥</span> Bond</span><div class="bar-track"><div class="bar-fill bond" style="width:${bf.bond}%"></div></div><span class="pop-bar-val">${bf.bond} / 100</span></div>
+    </div>
+    <div class="pop-stats">
+      <div class="pop-stat"><small>${STAT_LABELS.hp}</small><strong>${stats.hp}</strong></div>
+      <div class="pop-stat"><small>${STAT_LABELS.atk}</small><strong>${stats.atk}</strong></div>
+      <div class="pop-stat"><small>${STAT_LABELS.def}</small><strong>${stats.def}</strong></div>
+      <div class="pop-stat"><small>${STAT_LABELS.spd}</small><strong>${stats.spd}</strong></div>
+    </div>
+    <div class="pop-actions">
+      <button class="btn btn-gold btn-feed" type="button" data-pop-action="feed" ${feedDisabled ? 'disabled' : ''} title="${feedTitle}">${feedLabel}</button>
+      <button class="btn btn-primary" type="button" data-pop-action="companion">${isOut ? '🏡 Call Back' : '🦋 Set Out'}</button>
+      <button class="btn btn-ghost" type="button" data-pop-action="dock">To Aviary</button>
+    </div>
+    <p class="pop-note">${isOut ? 'Fluttering beside you in the meadow — and first in line for duels.' : `Dueling costs ${BATTLE_ENERGY} energy. Feed with nectar to restore ${FEED_ENERGY} energy, +${FEED_XP} XP and +${FEED_BOND} bond.`}</p>`;
+  const c = $('#pop-canvas', els.popover);
+  if (c) renderPortrait(c, bf, { fill: 0.92, offsetY: -2, sparkles: rarity.sparkle > 0 ? rarity.sparkle * 4 : 0, time: 1.15 });
+}
+
+function handlePopAction(action, id) {
+  const bf = getButterfly(id);
+  if (!bf) return;
+  const sp = getSpecies(bf);
+  if (action === 'feed') {
+    const res = feedButterfly(id);
+    if (!res.ok) {
+      if (res.reason === 'nectar') showToast('Not enough nectar! Win a duel or catch a butterfly to earn more.', 'warn', '🍯');
+      else if (res.reason === 'full') showToast(`${sp.name} is already full of nectar.`, '', '😌');
+      return;
+    }
+    sfx.feed();
+    showToast(`+${res.energyGained} energy · +${res.xpGain} XP · +${FEED_BOND_DISPLAY} bond`, 'good', '🍯');
+    if (res.levelUps > 0) {
+      sfx.levelUp();
+      showToast(`Level up! ${sp.name} reached Lv. ${res.newLevel}.`, 'gold', '✨');
+    }
+    const bar = $('.bar-fill.energy', els.popover);
+    bar?.parentElement?.classList.add('pop-feed-flash');
+    return;
+  }
+  if (action === 'companion') {
+    const result = toggleCompanion(id);
+    if (result) { sfx.setOut(); showToast(`${sp.name} flutters out beside you!`, 'good', '🦋'); }
+    else { sfx.recall(); showToast(`${sp.name} settled back into the dock.`, '', '🏡'); }
+    return;
+  }
+  if (action === 'dock') {
+    const res = toggleDock(id);
+    if (res.ok) {
+      closePopover(true);
+      sfx.recall();
+      showToast(`${sp.name} moved to your aviary.`, '', '🏡');
+    }
+  }
+}
+
+// ===========================================================================
+// Approach prompt
+// ===========================================================================
+function renderApproachPrompt(info) {
+  const el = els.prompt;
+  if (!info || !started || activeModal || activeBattle) {
+    el.hidden = true; el.innerHTML = '';
+    return;
+  }
+  const sp = SPECIES_BY_ID[info.speciesId];
+  const rarity = RARITIES[info.rarity];
+  el.innerHTML = `<button class="approach-btn rarity-${info.rarity}" type="button" aria-label="Approach wild ${sp.name}">
+    <span class="prompt-gem"></span>
+    <span class="prompt-name">${sp.name}</span>
+    <span class="prompt-sub">${info.calmed ? 'Calmed · ' : ''}${rarity.name} · Lv. ${info.level}</span>
+    <span class="prompt-key">E</span>
+    <span class="prompt-go">Approach</span>
+  </button>`;
+  el.hidden = false;
+  el.querySelector('button').addEventListener('click', () => {
+    if (started && !activeModal && !activeBattle) openEncounter(info.id);
+  });
+}
+
+function hidePrompt() {
+  if (!els.prompt) return;
+  els.prompt.hidden = true;
+  els.prompt.innerHTML = '';
+}
+
+// ===========================================================================
+// Toasts
+// ===========================================================================
+function showToast(text, variant = '', emoji = '') {
+  if (!els.toastStack) return;
+  const el = document.createElement('div');
+  el.className = `toast ${variant}`;
+  if (emoji) {
+    const e = document.createElement('span');
+    e.className = 'toast-emoji';
+    e.textContent = emoji;
+    el.appendChild(e);
+  }
+  const t = document.createElement('span');
+  t.textContent = text;
+  el.appendChild(t);
+  els.toastStack.appendChild(el);
+  while (els.toastStack.children.length > 3) els.toastStack.firstElementChild.remove();
+  setTimeout(() => el.remove(), 3500);
+}
+
+// ===========================================================================
+// Encounter modal
+// ===========================================================================
+function stopActiveLoop() {
+  if (activeModal?.loop) { activeModal.loop.stop(); activeModal.loop = null; }
+}
+
+function currentEncounterWild() {
+  if (!activeModal || activeModal.type !== 'encounter') return null;
+  return world.wilds.get(activeModal.wildId)?.wild ?? null;
+}
+
+function openEncounter(wildId) {
+  if (!started || activeModal || activeBattle) return;
+  if (!world.wilds.has(wildId)) return;
+  closePopover(true);
+  hidePrompt();
+  world.setInputEnabled(false);
+  const wild = world.wilds.get(wildId).wild;
+  markSeen(wild.speciesId);
+  sfx.open();
+  activeModal = { type: 'encounter', wildId, loop: null, catching: false, sendoutOpen: false };
+  renderEncounter();
+}
+
+function encounterUnlocked(wild) {
+  return catchChance(wild, wild.calmed);
+}
+
+function renderEncounter() {
+  const wild = currentEncounterWild();
+  if (!wild) { closeModal(); return; }
+  stopActiveLoop();
+  const sp = getSpecies(wild), rarity = getRarity(wild);
+  const stats = wild.stats || getStats(wild);
+  const chance = encounterUnlocked(wild);
+  const baseChance = catchChance(wild, false);
+  const calmed = wild.calmed;
+  const dock = getDock();
+  const m = activeModal;
+  const mouse = world.hovered;
+
+  const statsHTML = ['hp', 'atk', 'def', 'spd'].map((key) => `
+    <div class="stat-card"><small>${STAT_LABELS[key]}</small><strong>${stats[key]}</strong><div class="stat-bar"><span style="width:${statPct(key, stats[key])}%"></span></div></div>`).join('');
+
+  let panelHTML;
+  if (m.sendoutOpen) {
+    let listHTML;
+    if (!dock.length) {
+      listHTML = `<div class="sendout-empty">Your dock is empty! Catch a butterfly first, then you can send it out to duel. Or catch this ${sp.name} right now — its catch chance is above.</div>`;
+    } else {
+      listHTML = `<div class="sendout-list">${dock.map((bf) => {
+        const bsp = getSpecies(bf), br = getRarity(bf);
+        const tired = bf.energy < BATTLE_ENERGY;
+        const s = getStats(bf);
+        return `<button class="fighter-option rarity-${bf.rarity}${tired ? ' tired' : ''}" type="button" data-fighter="${bf.id}" ${tired ? 'disabled' : ''}>
+          <span class="fo-portrait"><canvas data-fighter-portrait="${bf.id}"></canvas></span>
+          <span class="fo-info"><span class="fo-name">${bsp.name}</span><span class="fo-meta"><span>${br.name} · Lv. ${bf.level}</span><span class="fo-energy${bf.energy < 30 ? ' low' : ''}">⚡ ${bf.energy}/100${tired ? ' — too tired' : ''}</span><span>ATK ${s.atk} · DEF ${s.def}</span></span></span>
+          <span class="fo-go">${tired ? 'Needs nectar' : 'Duel'}</span>
+        </button>`;
+      }).join('')}</div>`;
+    }
+    const anyTired = dock.length > 0 && dock.every((b) => b.energy < BATTLE_ENERGY);
+    panelHTML = `
+      <div class="sendout-panel">
+        <div class="sendout-head">
+          <div><strong>Send out a butterfly</strong><small>${anyTired ? 'Everyone is worn out — feed some nectar from your dock first.' : `Choose a fighter from your dock. Dueling costs ${BATTLE_ENERGY} energy.`}</small></div>
+          <button class="link-btn" type="button" data-sendout-back>← Back</button>
+        </div>
+        ${listHTML}
+      </div>`;
+  } else {
+    panelHTML = `
+      <div class="encounter-actions">
+        <button class="btn btn-gold btn-catch" id="enc-catch-btn" type="button"><span>🦋 Catch</span><span class="btn-sub">${Math.round(chance * 100)}% chance</span></button>
+        <button class="btn btn-secondary" id="enc-sendout-btn" type="button"><span>⚔️ Send Out</span><span class="btn-sub">duel with your dock</span></button>
+        <button class="btn btn-ghost" id="enc-leave-btn" type="button">Leave</button>
+      </div>`;
+  }
+
+  els.modalRoot.innerHTML = `
+    <div class="modal-backdrop" data-backdrop>
+      <div class="modal encounter-modal rarity-${wild.rarity}" role="dialog" aria-modal="true" aria-label="Wild ${sp.name}">
+        <button class="modal-close" type="button" aria-label="Leave encounter" data-close-modal>×</button>
+        <div class="encounter-art">
+          <div class="art-caption">Wild encounter</div>
+          <div class="art-hint">${calmed ? '<span class="calmed-pill">✦ Calmed</span>' : 'New arrival'}</div>
+          <div class="net-swoosh" aria-hidden="true"></div>
+          <canvas id="encounter-portrait"></canvas>
+          <div class="art-badges">
+            <span class="rarity-badge rarity-${wild.rarity}">${rarity.name}</span>
+            <span class="lv-chip">Lv. ${wild.level}</span>
+          </div>
+        </div>
+        <div class="encounter-info">
+          <div class="eyebrow">A wild butterfly appears</div>
+          <h2>${sp.name}<span class="latin">${sp.latin}</span></h2>
+          <p class="desc">${sp.desc}</p>
+          <div class="fact-line"><span class="fact-star">✦</span><span>${sp.fact}</span></div>
+          <div class="enc-stats">${statsHTML}</div>
+          <div class="catch-box">
+            <span class="catch-ico">🦋</span>
+            <div class="catch-copy">
+              <strong>Catch chance ${calmed ? '<span class="calmed-pill">✦ Calmed bonus</span>' : ''}</strong>
+              <small>${calmed ? `Calmed butterflies are off guard: ${Math.round(baseChance * 100)}% → ${Math.round(chance * 100)}%.` : 'Rarer butterflies are harder to catch. Win a duel to calm it and boost the odds.'}</small>
+            </div>
+            <span class="catch-pct">${Math.round(chance * 100)}%</span>
+          </div>
+          ${panelHTML}
+        </div>
+      </div>
+    </div>`;
+
+  // portrait loop
+  const canvas = $('#encounter-portrait');
+  if (canvas) {
+    const loop = new PortraitLoop(canvas, () => currentEncounterWild(), { fill: 0.9, glow: rarity.sparkle > 0, sparkles: rarity.sparkle > 0 ? rarity.sparkle * 5 : 0 });
+    loop.start();
+    m.loop = loop;
+    m.encounterEl = $('.encounter-modal');
+  }
+  // fighter mini portraits
+  $$('[data-fighter-portrait]').forEach((c) => {
+    const bf = getButterfly(c.dataset.fighterPortrait);
+    if (bf) renderPortrait(c, bf, { fill: 0.92, offsetY: -2, sparkles: 0, time: 0.8 });
+  });
+
+  // events
+  const modal = $('.encounter-modal', els.modalRoot);
+  const backdrop = $('[data-backdrop]', els.modalRoot);
+  $('[data-close-modal]', modal)?.addEventListener('click', () => closeModal());
+  backdrop.addEventListener('click', (e) => { if (e.target === backdrop) leaveEncounter(); });
+  $('#enc-leave-btn', modal)?.addEventListener('click', () => leaveEncounter());
+  $('#enc-catch-btn', modal)?.addEventListener('click', onCatchAttempt);
+  $('#enc-sendout-btn', modal)?.addEventListener('click', () => {
+    if (activeModal?.type !== 'encounter') return;
+    sfx.click();
+    activeModal.sendoutOpen = true;
+    renderEncounter();
+  });
+  $('[data-sendout-back]', modal)?.addEventListener('click', () => {
+    if (activeModal?.type !== 'encounter') return;
+    sfx.click();
+    activeModal.sendoutOpen = false;
+    renderEncounter();
+  });
+  $$('.fighter-option', modal).forEach((opt) => {
+    opt.addEventListener('click', () => startBattleFromEncounter(opt.dataset.fighter));
+  });
+}
+
+function leaveEncounter() {
+  if (!activeModal || activeModal.type !== 'encounter') return;
+  sfx.close();
+  closeModal();
+}
+
+function onCatchAttempt() {
+  const m = activeModal;
+  if (!m || m.type !== 'encounter' || m.catching) return;
+  const wild = currentEncounterWild();
+  if (!wild) return;
+  m.catching = true;
+  sfx.unlock();
+  sfx.whoosh();
+  const modal = m.encounterEl || $('.encounter-modal', els.modalRoot);
+  modal?.classList.add('catching');
+  const catchBtn = $('#enc-catch-btn', els.modalRoot);
+  if (catchBtn) {
+    catchBtn.disabled = true;
+    catchBtn.innerHTML = '<span class="net-spin">🦋</span><span class="btn-sub">Swinging the net…</span>';
+  }
+  const swBtn = $('#enc-sendout-btn', els.modalRoot);
+  const lvBtn = $('#enc-leave-btn', els.modalRoot);
+  if (swBtn) swBtn.disabled = true;
+  if (lvBtn) lvBtn.disabled = true;
+  const encounterEl = modal;
+  setTimeout(() => {
+    if (activeModal !== m) return;
+    finishCatchAttempt(wild);
+  }, 900);
+}
+
+function finishCatchAttempt(wild) {
+  stopActiveLoop();
+  const chance = catchChance(wild, wild.calmed);
+  const success = Math.random() < chance;
+  if (success) {
+    sfx.catchSuccess();
+    const res = addCaught(wild);
+    world.removeWild(wild.id);
+    scheduleRespawn(6000);
+    showCatchResult(wild, res, true);
+  } else {
+    sfx.catchFail();
+    world.removeWild(wild.id);
+    scheduleRespawn(6000);
+    showCatchResult(wild, null, false);
+  }
+}
+
+function showCatchResult(wild, res, success) {
+  activeModal = { type: 'result', wildId: wild.id, loop: null };
+  const sp = getSpecies(wild), rarity = getRarity(wild);
+  let html;
+  if (success) {
+    html = `
+      <div class="modal result-modal rarity-${wild.rarity}" role="dialog" aria-modal="true" aria-label="Butterfly caught">
+        <div class="result-badge">✦ ${res.inDock ? 'New dock butterfly' : 'New aviary butterfly'}</div>
+        <canvas class="result-portrait" id="result-portrait"></canvas>
+        <h2>${sp.name} is yours!</h2>
+        <p>${res.inDock ? 'A fine catch! It fluttered straight into your dock, where you can feed it, set it out, or send it into a duel.' : 'Your dock of five is full, so this beauty settled into your aviary. Swap it into the dock any time from the Aviary.'}</p>
+        <div class="result-chips">
+          <span class="result-chip">${rarity.name}${rarity.sparkle > 0 ? ' ✦' : ''}</span>
+          <span class="result-chip">Level<b>${res.butterfly.level}</b></span>
+          <span class="result-chip">Energy<b>${res.butterfly.energy}</b></span>
+          <span class="result-chip">Catch chance<b>${Math.round(catchChance(wild, wild.calmed) * 100)}%</b></span>
+        </div>
+        <div class="result-actions">
+          <button class="btn btn-primary" type="button" data-close-modal>Keep exploring</button>
+          ${res.inDock ? `<button class="btn btn-gold" type="button" id="result-feed-btn">🍯 Feed now</button>` : '<button class="btn btn-secondary" type="button" id="result-aviary-btn">Open Aviary</button>'}
+        </div>
+      </div>`;
+  } else {
+    html = `
+      <div class="modal result-modal" role="dialog" aria-modal="true" aria-label="Butterfly escaped">
+        <div class="result-badge fail">So close</div>
+        <canvas class="result-portrait" id="result-portrait"></canvas>
+        <h2>It slipped the net!</h2>
+        <p>${sp.name} gave one indignant flick of its wings and fluttered off over the flowers. Rarer butterflies wriggle free more often — try calming the next one in a duel first. Its catch chance was ${Math.round(catchChance(wild, wild.calmed) * 100)}%.</p>
+        <div class="result-actions">
+          <button class="btn btn-primary" type="button" data-close-modal>Keep exploring</button>
+        </div>
+      </div>`;
+  }
+  els.modalRoot.innerHTML = `<div class="modal-backdrop" data-backdrop>${html}</div>`;
+  const c = $('#result-portrait', els.modalRoot);
+  if (c) renderPortrait(c, wild, { width: 250, height: 210, fill: 0.9, sparkles: rarity.sparkle > 0 ? rarity.sparkle * 5 : 0, time: 1.6, glow: success && rarity.sparkle > 0 });
+  const backdrop = $('[data-backdrop]', els.modalRoot);
+  backdrop.addEventListener('click', (e) => { if (e.target === backdrop) closeModal(); });
+  $$('[data-close-modal]', backdrop).forEach((b) => b.addEventListener('click', () => { sfx.click(); closeModal(); }));
+  if (success && res.inDock) {
+    $('#result-feed-btn', backdrop)?.addEventListener('click', () => {
+      const id = res.butterfly.id;
+      closeModal(true);
+      openPopover(id);
+    });
+  } else if (success) {
+    $('#result-aviary-btn', backdrop)?.addEventListener('click', () => {
+      closeModal(true);
+      openAviary('aviary');
+    });
+  }
+}
+
+function startBattleFromEncounter(bfId) {
+  if (!activeModal || activeModal.type !== 'encounter' || activeBattle) return;
+  const bf = getButterfly(bfId);
+  const wild = currentEncounterWild();
+  if (!bf || !wild) return;
+  const sp = getSpecies(bf);
+  if (bf.energy < BATTLE_ENERGY) {
+    sfx.click();
+    showToast(`${sp.name} is too tired to duel. Feed some nectar from your dock first.`, 'warn', '🍯');
+    return;
+  }
+  sfx.unlock();
+  if (!spendBattleEnergy(bfId)) return;
+  stopActiveLoop();
+  activeModal = null;
+  els.modalRoot.innerHTML = '';
+  hidePrompt();
+  world.setInputEnabled(false);
+  closePopover(true);
+  activeBattle = new Battle(els.battleRoot, {
+    player: bf, wild,
+    hooks: {
+      onWildRemoved: (id, reason) => {
+        world.removeWild(id);
+        scheduleRespawn(6500);
+        if (reason === 'fled') showToast(`${getSpecies(wild).name} fluttered off into the flowers.`, 'warn', '🍃');
+      },
+      onExit: (result) => {
+        activeBattle = null;
+        if (started) world.setInputEnabled(true);
+        updateHUD();
+        renderDock();
+        if (result?.outcome === 'win' && result?.caught) {
+          // The battle card already celebrated; a quiet toast helps if they missed it.
+        }
+      },
+    },
+  });
+  activeBattle.open();
+}
+
+// ===========================================================================
+// Modal lifecycle
+// ===========================================================================
+function closeModal(silent = false) {
+  stopActiveLoop();
+  activeModal = null;
+  els.modalRoot.innerHTML = '';
+  hidePrompt();
+  if (!silent) sfx.close();
+  if (started && !activeBattle && !els.modalRoot.innerHTML) world.setInputEnabled(true);
+}
+
+function openAviary(tab = 'aviary') {
+  if (activeModal || activeBattle || !started) return;
+  closePopover(true);
+  hidePrompt();
+  world.setInputEnabled(false);
+  sfx.open();
+  activeModal = { type: 'aviary', tab, loop: null };
+  renderAviary(false);
+}
+
+function buildAviaryCard(bf, inDock, isOut) {
+  const sp = getSpecies(bf), rarity = getRarity(bf), stats = getStats(bf), xp = xpInfo(bf);
+  const full = bf.energy >= 100, noNectar = state.nectar < FEED_COST;
+  const feedDisabled = full || noNectar;
+  const feedTitle = full ? 'Already full of energy' : noNectar ? 'Not enough nectar' : 'Restores 30 energy, +16 XP and +5 bond';
+  let dockBtn;
+  if (inDock) dockBtn = `<button class="btn btn-ghost" type="button" data-avi-action="dock" data-id="${bf.id}">To Aviary</button>`;
+  else dockBtn = `<button class="btn btn-secondary" type="button" data-avi-action="dock" data-id="${bf.id}" ${state.dock.length >= DOCK_MAX ? 'disabled title="Your dock is full"' : ''}>${state.dock.length >= DOCK_MAX ? 'Dock full' : 'Move to Dock'}</button>`;
+  return `<article class="avi-card rarity-${bf.rarity}">
+    <div class="avi-top">
+      <div class="avi-portrait"><canvas data-avi-portrait="${bf.id}"></canvas></div>
+      <div class="avi-info">
+        <div class="avi-name">${sp.name}</div>
+        <div class="avi-latin">${sp.latin}</div>
+        <div class="avi-badges">
+          <span class="rarity-badge rarity-${bf.rarity}">${rarity.name}</span>
+          <span class="lv-chip">Lv. ${bf.level}</span>
+          ${inDock ? '<span class="avi-tag">In dock</span>' : '<span class="avi-tag reserve">Aviary</span>'}
+          ${isOut ? '<span class="avi-tag out">Set out</span>' : ''}
+        </div>
+      </div>
+    </div>
+    <div class="avi-bars">
+      ${energyBarHTML(bf)}
+      <div class="pop-bar-row"><span class="pop-bar-label">✦ XP</span><div class="bar-track"><div class="bar-fill xp" style="width:${xp.pct}%"></div></div><span class="pop-bar-val">${xp.xp} / ${xp.need}</span></div>
+      <div class="pop-bar-row"><span class="pop-bar-label"><span class="pop-heart">♥</span> Bond</span><div class="bar-track"><div class="bar-fill bond" style="width:${bf.bond}%"></div></div><span class="pop-bar-val">${bf.bond} / 100</span></div>
+    </div>
+    <div class="guide-meta-row">
+      <span class="mini-stat">Vigor ${stats.hp}</span><span class="mini-stat">Attack ${stats.atk}</span><span class="mini-stat">Guard ${stats.def}</span><span class="mini-stat">Swift ${stats.spd}</span>
+    </div>
+    <div class="avi-actions">
+      <button class="btn btn-gold" type="button" data-avi-action="feed" data-id="${bf.id}" ${feedDisabled ? 'disabled' : ''} title="${feedTitle}">🍯 ${full ? 'Full' : `Feed · ${FEED_COST}`}</button>
+      ${inDock ? `<button class="btn btn-secondary" type="button" data-avi-action="companion" data-id="${bf.id}">${isOut ? 'Call Back' : 'Set Out'}</button>` : ''}
+      ${dockBtn}
+    </div>
+  </article>`;
+}
+
+function guideSeed(id) {
+  let h = 2166136261;
+  for (let i = 0; i < id.length; i += 1) { h ^= id.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return ((h >>> 0) % 900000) + 1000;
+}
+
+function buildGuideCard(sp) {
+  const rarity = RARITIES[sp.rarity];
+  const entry = state.dex[sp.id] || { caught: 0, seen: 0 };
+  const seen = entry.seen > 0 || entry.caught > 0;
+  const caught = entry.caught > 0;
+  if (!seen) {
+    return `<article class="guide-card locked rarity-${sp.rarity}">
+      <div class="guide-top">
+        <div class="guide-portrait"><canvas data-guide-portrait="${sp.id}" data-locked="1"></canvas></div>
+        <div class="guide-info">
+          <div class="guide-name">? ? ?</div>
+          <div class="guide-latin">Undiscovered species</div>
+          <div class="guide-badges"><span class="rarity-badge rarity-${sp.rarity}">${rarity.name}</span></div>
+        </div>
+      </div>
+      <p class="guide-desc">${GUIDE_HINTS[sp.rarity]}</p>
+    </article>`;
+  }
+  const stats = getStats({ speciesId: sp.id, level: RARITIES[sp.rarity].levels[0], variance: 1 });
+  return `<article class="guide-card rarity-${sp.rarity}">
+    <div class="guide-top">
+      <div class="guide-portrait"><canvas data-guide-portrait="${sp.id}"></canvas></div>
+      <div class="guide-info">
+        <div class="guide-name">${sp.name}</div>
+        <div class="guide-latin">${sp.latin}</div>
+        <div class="guide-badges">
+          <span class="rarity-badge rarity-${sp.rarity}">${rarity.name}</span>
+          ${caught ? `<span class="avi-tag">Caught ×${entry.caught}</span>` : '<span class="avi-tag reserve">Seen only</span>'}
+        </div>
+      </div>
+    </div>
+    <p class="guide-desc">${sp.desc}</p>
+    <div class="guide-meta-row">
+      <span class="guide-count">Base stats (Lv. ${RARITIES[sp.rarity].levels[0]}):</span>
+      <span class="mini-stat">Vigor ${stats.hp}</span><span class="mini-stat">Attack ${stats.atk}</span><span class="mini-stat">Guard ${stats.def}</span><span class="mini-stat">Swift ${stats.spd}</span>
+    </div>
+    <p class="guide-desc" style="font-size:11.5px;font-style:italic;opacity:.8">✦ ${sp.fact}</p>
+  </article>`;
+}
+
+function renderAviary(preserveScroll = false) {
+  if (!activeModal || activeModal.type !== 'aviary') return;
+  const m = activeModal;
+  const prevBody = $('.aviary-body', els.modalRoot);
+  const prevScroll = preserveScroll && prevBody ? prevBody.scrollTop : 0;
+  const dock = getDock(), reserve = getReserve();
+  const isGuide = m.tab === 'guide';
+  let bodyHTML;
+  if (isGuide) {
+    bodyHTML = `<div class="guide-grid">${SPECIES.map(buildGuideCard).join('')}</div>`;
+  } else if (!state.collection.length) {
+    bodyHTML = `<div class="empty-state">
+      <span class="empty-emoji">🦋</span>
+      <h3>Your aviary is waiting</h3>
+      <p>No butterflies yet! Glide into the meadow, find a wild butterfly, and press <kbd style="background:rgba(44,36,51,.08);color:#2c2433;border-color:rgba(44,36,51,.14)">E</kbd> (or click it) when you're close. Catch one and it will move straight into your dock.</p>
+      <button class="btn btn-primary" type="button" data-close-modal>Back to the meadow</button>
+    </div>`;
+  } else {
+    bodyHTML = '';
+    if (dock.length) {
+      bodyHTML += `<div class="section-title">In your dock · ${dock.length} / ${DOCK_MAX}</div><div class="aviary-grid">${dock.map((bf) => buildAviaryCard(bf, true, state.companionId === bf.id)).join('')}</div>`;
+    }
+    if (reserve.length) {
+      bodyHTML += `<div class="section-title">In the aviary · ${reserve.length} resting</div><div class="aviary-grid">${reserve.map((bf) => buildAviaryCard(bf, false, false)).join('')}</div>`;
+    }
+  }
+  els.modalRoot.innerHTML = `
+    <div class="modal-backdrop" data-backdrop>
+      <div class="modal aviary-modal" role="dialog" aria-modal="true" aria-label="Aviary and field guide">
+        <button class="modal-close" type="button" aria-label="Close aviary" data-close-modal>×</button>
+        <header class="aviary-head">
+          <div>
+            <div class="eyebrow">Your collection</div>
+            <h2>Aviary &amp; Field Guide</h2>
+          </div>
+          <div class="aviary-summary">
+            <span class="summary-pill">🦋 Caught <strong>${state.collection.length}</strong></span>
+            <span class="summary-pill">📖 Species <strong>${discoveredCount()}/${SPECIES.length}</strong></span>
+            <span class="summary-pill">🍯 Nectar <strong>${state.nectar}</strong></span>
+          </div>
+        </header>
+        <div class="tabs" role="tablist">
+          <button class="tab-btn ${!isGuide ? 'active' : ''}" type="button" role="tab" aria-selected="${!isGuide}" data-tab="aviary">🦋 Aviary <span>${state.collection.length}</span></button>
+          <button class="tab-btn ${isGuide ? 'active' : ''}" type="button" role="tab" aria-selected="${isGuide}" data-tab="guide">📖 Field Guide <span>${discoveredCount()} / ${SPECIES.length}</span></button>
+        </div>
+        <div class="aviary-body">${bodyHTML}</div>
+        <footer class="aviary-foot">
+          <span>Dock ${dock.length} of ${DOCK_MAX} · new catches go to the aviary when the dock is full.</span>
+          <span>Seen ${seenCount()} of ${SPECIES.length} species</span>
+        </footer>
+      </div>
+    </div>`;
+  // portraits
+  $$('[data-avi-portrait]', els.modalRoot).forEach((c, i) => {
+    const bf = getButterfly(c.dataset.aviPortrait);
+    if (!bf) return;
+    const r = getRarity(bf);
+    renderPortrait(c, bf, { fill: 0.92, offsetY: -2, sparkles: r.sparkle > 0 ? r.sparkle * 4 : 0, time: 0.9 + i * 0.37 });
+  });
+  $$('[data-guide-portrait]', els.modalRoot).forEach((c, i) => {
+    const sp = SPECIES_BY_ID[c.dataset.guidePortrait];
+    if (!sp) return;
+    renderPortrait(c, { speciesId: sp.id, seed: guideSeed(sp.id) }, {
+      fill: 0.92, offsetY: -2, sparkles: c.dataset.locked ? 0 : RARITIES[sp.rarity].sparkle * 4, time: 0.9 + i * 0.31, glow: false,
+    });
+  });
+  const body = $('.aviary-body', els.modalRoot);
+  if (body && prevScroll) body.scrollTop = prevScroll;
+
+  const backdrop = $('[data-backdrop]', els.modalRoot);
+  backdrop.addEventListener('click', (e) => { if (e.target === backdrop) closeModal(); });
+  $$('[data-close-modal]', backdrop).forEach((b) => b.addEventListener('click', () => { sfx.click(); closeModal(); }));
+  $$('.tab-btn', backdrop).forEach((b) => b.addEventListener('click', () => {
+    if (!activeModal || activeModal.type !== 'aviary') return;
+    sfx.click();
+    activeModal.tab = b.dataset.tab;
+    renderAviary(false);
+  }));
+  body.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-avi-action]');
+    if (!btn || btn.disabled) return;
+    const id = btn.dataset.id, action = btn.dataset.aviAction;
+    const bf = getButterfly(id);
+    if (!bf) return;
+    const sp = getSpecies(bf);
+    if (action === 'feed') {
+      const res = feedButterfly(id);
+      if (!res.ok) {
+        showToast(res.reason === 'nectar' ? 'Not enough nectar! Win a duel or catch a butterfly to earn more.' : `${sp.name} is already full of nectar.`, 'warn', '🍯');
+        return;
+      }
+      sfx.feed();
+      showToast(`${sp.name}: +${res.energyGained} energy · +${res.xpGain} XP · +${FEED_BOND_DISPLAY} bond`, 'good', '🍯');
+      if (res.levelUps > 0) { sfx.levelUp(); showToast(`Level up! ${sp.name} reached Lv. ${res.newLevel}.`, 'gold', '✨'); }
+    } else if (action === 'dock') {
+      const res = toggleDock(id);
+      if (!res.ok) { showToast('Your dock is full (5/5). Send one butterfly to the aviary first.', 'warn', '🪹'); return; }
+      sfx.click();
+      showToast(res.inDock ? `${sp.name} moved into your dock.` : `${sp.name} moved to your aviary.`, '', res.inDock ? '🦋' : '🏡');
+    } else if (action === 'companion') {
+      const out = toggleCompanion(id);
+      if (out) { sfx.setOut(); showToast(`${sp.name} flutters out beside you!`, 'good', '🦋'); }
+      else { sfx.recall(); showToast(`${sp.name} settled back into the dock.`, '', '🏡'); }
+    }
+  });
+}
+
+// ===========================================================================
+// Help modal
+// ===========================================================================
+function openHelp() {
+  if (activeModal || activeBattle) return;
+  closePopover(true);
+  hidePrompt();
+  if (started) world.setInputEnabled(false);
+  sfx.unlock(); sfx.open();
+  activeModal = { type: 'help', loop: null, aboveStart: !started };
+  helpResetArmed = false;
+  renderHelp();
+}
+
+function renderHelp() {
+  if (!activeModal || activeModal.type !== 'help') return;
+  const isAbove = Boolean(activeModal.aboveStart);
+  const raritySteps = RARITY_ORDER.map((r) => {
+    const rr = RARITIES[r];
+    return `<div class="rarity-step rarity-${r}"><strong>${rr.name}</strong><small>×${rr.mult.toFixed(2)} strength · ${rr.sparkle > 0 ? 'sparkles' : 'no sparkle'}</small></div>`;
+  }).join('');
+  els.modalRoot.innerHTML = `
+    <div class="modal-backdrop${isAbove ? ' above-start' : ''}" data-backdrop>
+      <div class="modal help-modal" role="dialog" aria-modal="true" aria-label="How to play">
+        <button class="modal-close" type="button" aria-label="Close help" data-close-modal>×</button>
+        <div class="help-head">
+          <div class="eyebrow">Field notes</div>
+          <h2>How to play Flutterfield</h2>
+          <p>A pocket guide to gliding, catching, feeding and friendly duels.</p>
+        </div>
+        <div class="help-grid">
+          <div class="help-card"><span class="help-ico">🧭</span><div><h3>Glide around the meadow</h3><p><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> or arrow keys to glide, <kbd>Shift</kbd> to dash. Drag to look around and scroll to zoom. You can also click the <b>Meadow Map</b> to fly there.</p></div></div>
+          <div class="help-card"><span class="help-ico">🦋</span><div><h3>Approach &amp; catch</h3><p>Get close to a butterfly — when a glowing ring appears, press <kbd>E</kbd>, click it, or use the approach prompt. Catch odds depend on rarity; a failed swing lets it flutter away.</p></div></div>
+          <div class="help-card"><span class="help-ico">⚔️</span><div><h3>Send out a butterfly to duel</h3><p>In an encounter, choose <b>Send Out</b> instead of catching. Pick a fighter from your dock and duel side-by-side. Dueling costs ${BATTLE_ENERGY} energy; winning earns nectar, XP and calms the wild butterfly, boosting its catch chance by up to +34%.</p></div></div>
+          <div class="help-card"><span class="help-ico">🍯</span><div><h3>Feed your dock</h3><p>Tap a butterfly in your dock, then <b>Feed Nectar</b> (${FEED_COST} nectar): +${FEED_ENERGY} energy, +${FEED_XP} XP and +${FEED_BOND} bond. Tired butterflies (under ${BATTLE_ENERGY} energy) can't duel until fed. Feeding can trigger a level-up!</p></div></div>
+          <div class="help-card"><span class="help-ico">🏡</span><div><h3>Dock of five &amp; aviary</h3><p>Your dock holds five butterflies. Extra catches wait in the aviary, where you can swap them in. Every butterfly's level, XP, bond and energy live in the <b>Aviary</b> panel.</p></div></div>
+          <div class="help-card"><span class="help-ico">✨</span><div><h3>Set out a companion</h3><p>Use <b>Set Out</b> on a docked butterfly to have it flutter beside you in the meadow. Rare, Epic and Legendary butterflies really do sparkle — the rarer they are, the stronger and sparklier.</p></div></div>
+        </div>
+        <div class="help-rarity">
+          <h3>Rarity &amp; strength</h3>
+          <div class="rarity-scale">${raritySteps}</div>
+        </div>
+        <div class="help-stats">
+          <span class="summary-pill">🦋 Caught <strong>${state.stats.caught}</strong></span>
+          <span class="summary-pill">🏆 Duels won <strong>${state.stats.battlesWon}</strong></span>
+          <span class="summary-pill">🍯 Feeds <strong>${state.stats.fed}</strong></span>
+          <span class="summary-pill">📖 Species <strong>${discoveredCount()}/${SPECIES.length}</strong></span>
+        </div>
+        <div class="help-actions">
+          <button class="reset-btn" type="button" id="reset-btn">Reset meadow progress</button>
+          <button class="btn btn-primary" type="button" data-close-modal>Back to the ${isAbove ? 'title' : 'meadow'}</button>
+        </div>
+      </div>
+    </div>`;
+  const backdrop = $('[data-backdrop]', els.modalRoot);
+  backdrop.addEventListener('click', (e) => { if (e.target === backdrop) closeModal(); });
+  $$('[data-close-modal]', backdrop).forEach((b) => b.addEventListener('click', () => { sfx.click(); closeModal(); }));
+  const resetBtn = $('#reset-btn', backdrop);
+  resetBtn.addEventListener('click', () => {
+    if (!helpResetArmed) {
+      helpResetArmed = true;
+      resetBtn.classList.add('armed');
+      resetBtn.textContent = 'Click again to erase everything';
+      return;
+    }
+    helpResetArmed = false;
+    resetGame();
+    resetWildPopulation();
+    if (getCompanion()) world.setCompanion(null);
+    closeModal(true);
+    showToast('A fresh meadow! Your collection, dock and nectar have been reset.', 'good', '🌱');
+  });
+}
+
+// ===========================================================================
+// Minimap
+// ===========================================================================
+function drawMinimap() {
+  const canvas = els.mapCanvas;
+  if (!canvas || !world) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const size = Math.round(MAP_SIZE * dpr);
+  if (canvas.width !== size || canvas.height !== size) { canvas.width = size; canvas.height = size; }
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, MAP_SIZE, MAP_SIZE);
+  const C = MAP_C, R = MAP_R, sc = MAP_SCALE;
+  const snap = world.getSnapshots();
+  const t = performance.now() / 1000;
+
+  ctx.save();
+  ctx.beginPath(); ctx.arc(C, C, R, 0, Math.PI * 2); ctx.clip();
+  let g = ctx.createRadialGradient(C - 18, C - 22, 6, C, C, R);
+  g.addColorStop(0, '#a4c680'); g.addColorStop(0.55, '#7aa563'); g.addColorStop(1, '#4b7a50');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, MAP_SIZE, MAP_SIZE);
+
+  // soft meadow rings
+  ctx.strokeStyle = 'rgba(255,255,255,.12)'; ctx.lineWidth = 1;
+  for (const rr of [0.38, 0.68]) { ctx.beginPath(); ctx.arc(C, C, R * rr, 0, Math.PI * 2); ctx.stroke(); }
+
+  // flower drifts
+  for (const c of world.clusters) {
+    const x = C + c.x * sc, y = C + c.z * sc;
+    ctx.globalAlpha = 0.5; ctx.fillStyle = c.color;
+    ctx.beginPath(); ctx.arc(x, y, Math.max(2.2, c.radius * sc * 0.9), 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+
+  // trees (just the nearby landmarks)
+  for (const tr of world.treeSpecs.slice(0, 8)) {
+    const x = C + tr.x * sc, y = C + tr.z * sc;
+    ctx.fillStyle = tr.type === 'blossom' ? 'rgba(240,160,185,.85)' : (tr.type === 'oak' ? 'rgba(44,86,52,.92)' : 'rgba(66,112,70,.85)');
+    ctx.beginPath(); ctx.arc(x, y, tr.type === 'oak' ? 4.6 : 3.4, 0, Math.PI * 2); ctx.fill();
+  }
+
+  // pond
+  const px = C + POND.x * sc, py = C + POND.z * sc;
+  g = ctx.createRadialGradient(px - 2, py - 2, 1, px, py, 8.1 * sc);
+  g.addColorStop(0, '#b6e2ee'); g.addColorStop(1, '#4b94b5');
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.ellipse(px, py, 8.1 * sc, 5.9 * sc, -0.15, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,.6)'; ctx.lineWidth = 1; ctx.stroke();
+
+  // view wedge + focus
+  const fx = C + snap.focusX * sc, fy = C + snap.focusZ * sc;
+  const fwdAng = Math.atan2(-Math.cos(snap.yaw), -Math.sin(snap.yaw));
+  const wg = ctx.createRadialGradient(fx, fy, 2, fx, fy, 36);
+  wg.addColorStop(0, 'rgba(255,255,255,.4)'); wg.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = wg;
+  ctx.beginPath(); ctx.moveTo(fx, fy); ctx.arc(fx, fy, 36, fwdAng - 0.5, fwdAng + 0.5); ctx.closePath(); ctx.fill();
+
+  // butterflies
+  for (const w of snap.wilds) {
+    const x = C + w.x * sc, y = C + w.z * sc;
+    const rr = RARITIES[w.rarity];
+    const pulse = 0.5 + 0.5 * Math.sin(t * 3.2 + w.x * 0.7 + w.z * 0.4);
+    if (rr.sparkle > 0) {
+      ctx.globalAlpha = 0.22 + 0.32 * pulse; ctx.fillStyle = rr.border;
+      ctx.beginPath(); ctx.arc(x, y, 5.2 + rr.sparkle * 1.6 + pulse * 1.6, 0, Math.PI * 2); ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+    ctx.fillStyle = rr.color;
+    ctx.beginPath(); ctx.arc(x, y, rr.sparkle > 0 ? 3.9 : 3.1, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,.92)'; ctx.lineWidth = 1.2; ctx.stroke();
+    if (w.calmed) {
+      ctx.strokeStyle = '#ffe08a'; ctx.lineWidth = 1.6;
+      ctx.beginPath(); ctx.arc(x, y, 6.4, 0, Math.PI * 2); ctx.stroke();
+    }
+  }
+  // companion marker
+  if (snap.companion) {
+    const x = C + snap.companion.x * sc, y = C + snap.companion.z * sc;
+    ctx.save(); ctx.translate(x, y); ctx.rotate(Math.PI / 4);
+    ctx.fillStyle = '#fff7e2'; ctx.strokeStyle = '#2b4a36'; ctx.lineWidth = 1.6;
+    ctx.beginPath(); ctx.rect(-3.6, -3.6, 7.2, 7.2); ctx.fill(); ctx.stroke();
+    ctx.restore();
+  }
+
+  // focus marker
+  ctx.beginPath(); ctx.arc(fx, fy, 7.5, 0, Math.PI * 2); ctx.fillStyle = 'rgba(255,255,255,.28)'; ctx.fill();
+  ctx.beginPath(); ctx.arc(fx, fy, 4.3, 0, Math.PI * 2); ctx.fillStyle = '#fffdf5'; ctx.fill();
+  ctx.strokeStyle = '#2b4a36'; ctx.lineWidth = 2; ctx.stroke();
+  ctx.restore();
+
+  // outer ring + north marker
+  ctx.beginPath(); ctx.arc(C, C, R, 0, Math.PI * 2); ctx.strokeStyle = 'rgba(43,74,54,.4)'; ctx.lineWidth = 2; ctx.stroke();
+  ctx.beginPath(); ctx.arc(C, 9.5, 8, 0, Math.PI * 2); ctx.fillStyle = 'rgba(27,46,34,.88)'; ctx.fill();
+  ctx.fillStyle = '#fff6e4'; ctx.font = '700 8.5px "Outfit Variable", Outfit, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText('N', C, 10);
+}
+
+// ===========================================================================
+// Static event wiring
+// ===========================================================================
+function bindStaticEvents() {
+  $('#enter-btn').addEventListener('click', enterMeadow);
+  $('#start-help-btn').addEventListener('click', () => { sfx.unlock(); openHelp(); });
+  $('#aviary-btn').addEventListener('click', () => { if (!started || activeModal || activeBattle) return; openAviary('aviary'); });
+  $('#help-btn').addEventListener('click', () => { if (!started || activeModal || activeBattle) return; openHelp(); });
+  $('#sound-btn').addEventListener('click', () => {
+    sfx.unlock();
+    setSound(!state.sound);
+    sfx.setEnabled(state.sound);
+    updateSoundUI();
+    if (state.sound) sfx.click();
+    showToast(state.sound ? 'Sound on' : 'Sound off', '', state.sound ? '🔊' : '🔇');
+  });
+
+  els.dockSlots.addEventListener('click', (e) => {
+    if (!started) return;
+    const slot = e.target.closest('.dock-slot');
+    if (!slot) return;
+    if (slot.dataset.empty) {
+      sfx.click();
+      showToast('Empty slot! Find a wild butterfly, glide up close and press E to catch it.', '', '🦋');
+      return;
+    }
+    if (activeModal || activeBattle) return;
+    openPopover(slot.dataset.id);
+  });
+
+  els.popover.addEventListener('click', (e) => {
+    if (e.target.closest('[data-pop-close]')) { closePopover(); return; }
+    const btn = e.target.closest('[data-pop-action]');
+    if (!btn || btn.disabled || !popoverId) return;
+    handlePopAction(btn.dataset.popAction, popoverId);
+  });
+
+  els.mapCanvas.addEventListener('click', (e) => {
+    if (!started || activeModal || activeBattle) return;
+    const rect = els.mapCanvas.getBoundingClientRect();
+    const px = ((e.clientX - rect.left) / rect.width) * MAP_SIZE;
+    const py = ((e.clientY - rect.top) / rect.height) * MAP_SIZE;
+    if (Math.hypot(px - MAP_C, py - MAP_C) > MAP_R) return;
+    const x = (px - MAP_C) / MAP_SCALE, z = (py - MAP_C) / MAP_SCALE;
+    if (Math.hypot(x, z) > BOUNDS_RADIUS + 3) return;
+    world.focusOn(x, z);
+    sfx.click();
+    closePopover(true);
+  });
+
+  window.addEventListener('keydown', (e) => {
+    const tag = (e.target?.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea') return;
+    if (e.code === 'KeyE' && started && !activeModal && !activeBattle && !e.repeat) {
+      const nearest = world.getNearestInRange();
+      if (nearest) { e.preventDefault(); openEncounter(nearest.wild.id); }
+    } else if (e.code === 'Escape') {
+      if (activeBattle) return;
+      if (activeModal) {
+        if (activeModal.type === 'encounter' && activeModal.catching) return;
+        if (activeModal.type === 'help' || activeModal.type === 'aviary' || activeModal.type === 'result' || activeModal.type === 'encounter') closeModal();
+      } else if (popoverId) {
+        closePopover();
+      }
+    }
+  });
+
+  window.addEventListener('resize', () => { positionPopover(); updateDockOffset(); });
+
+  // Clicking outside the popover / dock closes the popover.
+  document.addEventListener('pointerdown', (e) => {
+    if (!popoverId) return;
+    if (e.target.closest('#bf-popover') || e.target.closest('#dock')) return;
+    closePopover(true);
+  }, true);
+
+  bus.addEventListener('state:changed', () => {
+    updateHUD();
+    renderDock();
+    if (activeModal?.type === 'aviary') renderAviary(true);
+  });
+  bus.addEventListener('companion:changed', (e) => {
+    world.setCompanion(e.detail.butterfly || null);
+  });
+}
+
+function enterMeadow() {
+  if (started) return;
+  sfx.unlock();
+  sfx.click();
+  started = true;
+  els.startScreen.classList.add('leaving');
+  setTimeout(() => { els.startScreen.style.display = 'none'; }, 850);
+  [els.hud, els.minimap, els.dock, els.hints].forEach((el) => el.classList.remove('is-hidden'));
+  world.setAttract(false);
+  world.setInputEnabled(true);
+  if (getCompanion()) world.setCompanion(getCompanion());
+  updateHUD();
+  renderDock();
+  updateDockOffset();
+  setTimeout(() => {
+    if (state.collection.length > 0) showToast('Welcome back! Your butterflies are glad to see you.', 'good', '🌸');
+    else showToast('Glide to a butterfly and press E — or click it — to get a closer look.', 'good', '🦋');
+  }, 800);
+  setTimeout(() => {
+    if (!state.collection.length && !activeModal && !activeBattle) {
+      showToast('Tip: Send Out a caught butterfly in an encounter to duel the wild one.', '', '⚔️');
+    }
+  }, 9000);
+}
+
+// Kick everything off.
+init();

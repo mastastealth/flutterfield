@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#243c2e" />
+  <meta name="description" content="Flutterfield — catch, feed and duel remarkable butterflies in a sun-dappled 3D meadow." />
+  <title>Flutterfield — A Meadow of Remarkable Butterflies</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%232b4635'/%3E%3Cg fill='%23f6c453'%3E%3Cpath d='M31 32C22 12 6 14 9 30c2 11 14 11 22 2z'/%3E%3Cpath d='M33 32C42 12 58 14 55 30c-2 11-14 11-22 2z'/%3E%3Cpath d='M31 35c-7 4-14 14-5 18 5 2 7-9 5-18z'/%3E%3Cpath d='M33 35c7 4 14 14 5 18-5 2-7-9-5-18z'/%3E%3C/g%3E%3C/svg%3E" />
+</head>
+<body>
+  <div id="app">
+    <div id="scene-container" aria-hidden="true"></div>
+    <div id="scene-vignette" aria-hidden="true"></div>
+
+    <!-- ============================== HUD ============================== -->
+    <header id="hud" class="hud is-hidden">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 64 64" width="38" height="38" fill="none">
+            <path d="M31 33C22 12 5 13 8 30c2 11 15 11 23 3z" fill="currentColor"/>
+            <path d="M33 33C42 12 59 13 56 30c-2 11-15 11-23 3z" fill="currentColor"/>
+            <path d="M31 36c-8 4-14 14-5 18 5 2 7-9 5-18z" fill="currentColor" opacity=".72"/>
+            <path d="M33 36c8 4 14 14 5 18-5 2-7-9-5-18z" fill="currentColor" opacity=".72"/>
+            <path d="M32 24v23" stroke="#2b3f31" stroke-width="2.4" stroke-linecap="round"/>
+          </svg>
+        </span>
+        <div class="brand-text">
+          <h1>Flutterfield</h1>
+          <p>A meadow of remarkable butterflies</p>
+        </div>
+      </div>
+      <div class="hud-right">
+        <div class="res-pill" id="nectar-pill" title="Nectar — earned in encounters and duels, spent feeding butterflies">
+          <span class="res-icon nectar" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none"><path d="M12 2.8c3.4 4.2 6.2 7.3 6.2 10.9a6.2 6.2 0 1 1-12.4 0C5.8 10.1 8.6 7 12 2.8z" fill="currentColor"/><path d="M9.4 14.6a2.8 2.8 0 0 0 2.2 2.8" stroke="#fff7e2" stroke-width="1.5" stroke-linecap="round" opacity=".8"/></svg>
+          </span>
+          <div><span class="res-label">Nectar</span><strong id="nectar-count">30</strong></div>
+        </div>
+        <button class="res-pill res-btn" id="aviary-btn" type="button" title="Open your aviary and field guide">
+          <span class="res-icon aviary" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none"><path d="M12 12.5C8.6 5.7 2.3 6 3.4 11.7c.8 4.2 5.4 4.2 8.6 1.3zM12 12.5c3.4-6.8 9.7-6.5 8.6-.8-.8 4.2-5.4 4.2-8.6 1.3z" fill="currentColor"/><path d="M12 13.2c-2.6 1.8-4.6 5.2-1.6 6.4 1.7.7 2.2-3.4 1.6-6.4zM12 13.2c2.6 1.8 4.6 5.2 1.6 6.4-1.7.7-2.2-3.4-1.6-6.4z" fill="currentColor" opacity=".7"/><path d="M12 9v10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+          </span>
+          <div><span class="res-label">Aviary</span><strong><span id="caught-count">0</span><small id="species-count"> / 15</small></strong></div>
+        </button>
+        <button class="icon-btn" id="sound-btn" type="button" aria-label="Toggle sound" title="Toggle sound">
+          <svg id="sound-on-icon" viewBox="0 0 24 24" width="20" height="20" fill="none"><path d="M4 9.5v5h3.4l4.4 3.8V5.7L7.4 9.5H4z" fill="currentColor"/><path d="M15.4 8.6a5 5 0 0 1 0 6.8M18 6a8.6 8.6 0 0 1 0 12" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+          <svg id="sound-off-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" hidden><path d="M4 9.5v5h3.4l4.4 3.8V5.7L7.4 9.5H4z" fill="currentColor"/><path d="M16 9.5l5 5m0-5l-5 5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        </button>
+        <button class="icon-btn icon-btn-text" id="help-btn" type="button" aria-label="How to play" title="How to play">?</button>
+      </div>
+    </header>
+
+    <!-- ============================ MINIMAP ============================ -->
+    <aside id="minimap" class="minimap is-hidden" aria-label="Meadow map">
+      <div class="minimap-head"><span>Meadow Map</span><span class="map-compass">N</span></div>
+      <canvas id="minimap-canvas" width="168" height="168" title="Click the map to glide there"></canvas>
+      <div class="minimap-legend">
+        <span><i class="lg lg-common"></i>Common</span>
+        <span><i class="lg lg-rare"></i>Rare</span>
+        <span><i class="lg lg-epic"></i>Epic</span>
+        <span><i class="lg lg-legendary"></i>Legendary</span>
+      </div>
+    </aside>
+
+    <!-- =========================== CONTROL HINT ======================== -->
+    <div id="control-hints" class="control-hints is-hidden" aria-hidden="true">
+      <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> glide</span>
+      <span><kbd>Shift</kbd> dash</span>
+      <span><span class="hint-ico">↻</span> drag to look</span>
+      <span><span class="hint-ico">⌕</span> scroll to zoom</span>
+    </div>
+
+    <!-- ========================= APPROACH PROMPT ======================= -->
+    <div id="approach-prompt" class="approach-prompt" hidden></div>
+
+    <!-- =============================== DOCK ============================ -->
+    <section id="dock" class="dock is-hidden" aria-label="Your butterfly dock">
+      <div class="dock-head">
+        <div class="dock-title-wrap"><span class="dock-title">Your Dock</span><span class="dock-count" id="dock-count">0 / 5</span></div>
+        <span class="dock-sub" id="dock-sub">Catch a butterfly to fill your dock of five.</span>
+      </div>
+      <div class="dock-slots" id="dock-slots"></div>
+    </section>
+
+    <div id="bf-popover" class="bf-popover" hidden></div>
+    <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
+    <div id="modal-root"></div>
+    <div id="battle-root"></div>
+
+    <!-- ============================ START SCREEN ======================= -->
+    <section id="start-screen" class="start-screen" aria-label="Welcome to Flutterfield">
+      <div class="start-inner">
+        <div class="start-eyebrow"><span class="eyebrow-line"></span>A cozy meadow adventure</div>
+        <h1 class="start-title">Flutter<span>field</span></h1>
+        <p class="start-tagline">Chase rare butterflies through a sun-dappled meadow. Catch them, feed them, set them out beside you — and send them into gleeful mid-air duels.</p>
+        <div class="start-features">
+          <div class="start-feature">
+            <span class="feature-ico">🧭</span>
+            <div><strong>Glide &amp; discover</strong><small>Wander wildflowers hunting 15 real-life species, from Cabbage Whites to the legendary Queen Alexandra's Birdwing.</small></div>
+          </div>
+          <div class="start-feature">
+            <span class="feature-ico">🍯</span>
+            <div><strong>Feed &amp; befriend</strong><small>Treat your dock of five to nectar. Well-fed butterflies grow stronger, level up and duel better.</small></div>
+          </div>
+          <div class="start-feature">
+            <span class="feature-ico">⚔️</span>
+            <div><strong>Catch, set out &amp; duel</strong><small>Instead of catching a wild butterfly, send out one of yours in a funny side-by-side showdown.</small></div>
+          </div>
+        </div>
+        <div class="start-cta">
+          <button class="btn-start" id="enter-btn" type="button"><span>Enter the Meadow</span><i aria-hidden="true">→</i></button>
+          <button class="btn-start-help" id="start-help-btn" type="button">How to play</button>
+        </div>
+        <div class="start-foot">
+          <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> glide</span>
+          <span><kbd>Scroll</kbd> zoom</span>
+          <span><kbd>Drag</kbd> look around</span>
+          <span><kbd>E</kbd> approach</span>
+        </div>
+      </div>
+      <div class="start-credit">15 species · 5 rarities · 5-slot dock · one very dramatic meadow</div>
+    </section>
+  </div>
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

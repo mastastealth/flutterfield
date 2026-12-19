@@ -1,0 +1,501 @@
+// ---------------------------------------------------------------------------
+// Flutterfield — creatures, rarities and battle maths
+// ---------------------------------------------------------------------------
+
+export const RARITY_ORDER = ['common', 'uncommon', 'rare', 'epic', 'legendary'];
+
+export const RARITIES = {
+  common: {
+    id: 'common', name: 'Common', rank: 0, color: '#7f9b7a', soft: '#e7efe1', dark: '#4f6a4c',
+    mult: 1.0, catch: 0.9, calmBonus: 0.06, levels: [2, 4], xpBase: 28, nectar: 8,
+    sparkle: 0, levelsOfSparkle: 0, border: '#b9cdb1',
+  },
+  uncommon: {
+    id: 'uncommon', name: 'Uncommon', rank: 1, color: '#279b8b', soft: '#dff4ef', dark: '#176d62',
+    mult: 1.18, catch: 0.78, calmBonus: 0.14, levels: [4, 6], xpBase: 36, nectar: 10,
+    sparkle: 0, border: '#8ed8cc',
+  },
+  rare: {
+    id: 'rare', name: 'Rare', rank: 2, color: '#2f7fe0', soft: '#e1eeff', dark: '#1b58ab',
+    mult: 1.42, catch: 0.56, calmBonus: 0.3, levels: [6, 9], xpBase: 50, nectar: 14,
+    sparkle: 1, border: '#9ec6ff',
+  },
+  epic: {
+    id: 'epic', name: 'Epic', rank: 3, color: '#8d54e6', soft: '#efe4ff', dark: '#6532b8',
+    mult: 1.72, catch: 0.39, calmBonus: 0.32, levels: [9, 12], xpBase: 66, nectar: 18,
+    sparkle: 2, border: '#c9adff',
+  },
+  legendary: {
+    id: 'legendary', name: 'Legendary', rank: 4, color: '#e09a16', soft: '#fff2d4', dark: '#a66a05',
+    mult: 2.15, catch: 0.22, calmBonus: 0.34, levels: [12, 15], xpBase: 86, nectar: 24,
+    sparkle: 3, border: '#ffd77a',
+  },
+};
+
+export const STAT_LABELS = {
+  hp: 'Vigor',
+  atk: 'Attack',
+  def: 'Guard',
+  spd: 'Swift',
+};
+
+export const SPECIES = [
+  // ------------------------------------------------------------- COMMON
+  {
+    id: 'cabbage-white',
+    name: 'Cabbage White',
+    latin: 'Pieris rapae',
+    rarity: 'common',
+    base: { hp: 46, atk: 42, def: 38, spd: 48 },
+    signature: { name: 'Cabbage Tumble', power: 52, acc: 0.97, desc: 'A surprise somersault with a brassica aftertaste.' },
+    desc: 'A pint-sized optimist with ink-dipped wingtips. Will trade battle tips for anything in the cabbage family.',
+    fact: 'One of the most widespread butterflies on Earth.',
+    art: {
+      shape: 'classic', pattern: 'white', scale: 0.92, icon: '🥬',
+      palette: { base1: '#fffdf2', base2: '#f1edcc', accent: '#343b36', dark: '#222925', light: '#ffffff', spot: '#3b423d', glow: '#e7f0c6' },
+    },
+  },
+  {
+    id: 'orange-sulphur',
+    name: 'Orange Sulphur',
+    latin: 'Colias eurytheme',
+    rarity: 'common',
+    base: { hp: 44, atk: 44, def: 36, spd: 52 },
+    signature: { name: 'Sulphur Puff', power: 53, acc: 0.97, desc: 'A puff of golden scales that stings more than it looks.' },
+    desc: 'A flying pat of butter with somewhere important to be. Alfalfa farmers know it well.',
+    fact: 'Its orange flush is brightest in autumn.',
+    art: {
+      shape: 'classic', pattern: 'sulphur', scale: 0.9, icon: '🧈',
+      palette: { base1: '#ffe067', base2: '#ff9f2f', accent: '#7a4a1d', dark: '#5a3212', light: '#fff3b0', spot: '#6b3c15', glow: '#ffd27a' },
+    },
+  },
+  {
+    id: 'meadow-brown',
+    name: 'Meadow Brown',
+    latin: 'Maniola jurtina',
+    rarity: 'common',
+    base: { hp: 50, atk: 42, def: 42, spd: 40 },
+    signature: { name: 'Meadow Scuffle', power: 51, acc: 0.98, desc: 'A low, grassy tackle. Surprisingly scrappy.' },
+    desc: 'Prefers lounging in long grass with one lazy eye open. Its tiny eyespot is watching you.',
+    fact: 'Often sits with its wings closed to blend into dry grass.',
+    art: {
+      shape: 'classic', pattern: 'meadow', scale: 0.94, icon: '🌾',
+      palette: { base1: '#a57650', base2: '#5d3d2a', accent: '#eb9531', dark: '#2b1c14', light: '#f6dbaa', spot: '#1d130e', glow: '#ffb85c' },
+    },
+  },
+
+  // ----------------------------------------------------------- UNCOMMON
+  {
+    id: 'painted-lady',
+    name: 'Painted Lady',
+    latin: 'Vanessa cardui',
+    rarity: 'uncommon',
+    base: { hp: 50, atk: 50, def: 44, spd: 56 },
+    signature: { name: 'Painted Flurry', power: 57, acc: 0.96, desc: 'A whirl of painted wings and questionable art critique.' },
+    desc: 'A globetrotting artist with kaleidoscope wings. Has flown further than your passport.',
+    fact: 'Migrations can cover 9,000 miles from Europe to Africa.',
+    art: {
+      shape: 'classic', pattern: 'paintedlady', scale: 1.0, icon: '🎨',
+      palette: { base1: '#ffb35e', base2: '#e56b3b', accent: '#2a1c1a', dark: '#1f1513', light: '#fff0d0', spot: '#3a6fc4', glow: '#ffc07a' },
+    },
+  },
+  {
+    id: 'red-admiral',
+    name: 'Red Admiral',
+    latin: 'Vanessa atalanta',
+    rarity: 'uncommon',
+    base: { hp: 52, atk: 54, def: 42, spd: 55 },
+    signature: { name: "Admiral's Charge", power: 60, acc: 0.95, desc: 'A full-sail red sash charge. Very commanding.' },
+    desc: 'Dashing, dramatic, and partial to nettles. The red sash is not negotiable.',
+    fact: 'Some fly south in autumn like feathered tourists.',
+    art: {
+      shape: 'classic', pattern: 'redadmiral', scale: 1.0, icon: '🎖️',
+      palette: { base1: '#2b2220', base2: '#141010', accent: '#ff5a36', dark: '#0c0909', light: '#fff6e8', spot: '#55aaff', glow: '#ff7a4a' },
+    },
+  },
+  {
+    id: 'viceroy',
+    name: 'Viceroy',
+    latin: 'Limenitis archippus',
+    rarity: 'uncommon',
+    base: { hp: 54, atk: 52, def: 48, spd: 48 },
+    signature: { name: 'Copycat Cross', power: 58, acc: 0.96, desc: 'Mimics the last move it saw — plus a sneaky black stripe.' },
+    desc: 'A clever understudy to the monarch. That extra black stripe across its hindwing is its signature move.',
+    fact: 'A classic example of mimicry in nature.',
+    art: {
+      shape: 'classic', pattern: 'viceroy', scale: 1.04, icon: '🎭',
+      palette: { base1: '#ffa63e', base2: '#ef791f', accent: '#1c1410', dark: '#130d0b', light: '#fff5dd', spot: '#ffffff', glow: '#ffb25e' },
+    },
+  },
+  {
+    id: 'common-blue',
+    name: 'Common Blue',
+    latin: 'Polyommatus icarus',
+    rarity: 'uncommon',
+    base: { hp: 46, atk: 48, def: 40, spd: 60 },
+    signature: { name: 'Blue Blitz', power: 56, acc: 0.97, desc: 'A blink-and-miss-it azure dart.' },
+    desc: 'Small wings, huge main-character energy. The silver fringe is its best party trick.',
+    fact: 'Males are violet-blue; females are often mostly brown.',
+    art: {
+      shape: 'classic', pattern: 'blue', scale: 0.8, icon: '💠',
+      palette: { base1: '#67aaff', base2: '#785ee8', accent: '#1f2336', dark: '#141827', light: '#f2f6ff', spot: '#dbe8ff', glow: '#8cc8ff' },
+    },
+  },
+
+  // --------------------------------------------------------------- RARE
+  {
+    id: 'monarch',
+    name: 'Monarch',
+    latin: 'Danaus plexippus',
+    rarity: 'rare',
+    base: { hp: 60, atk: 60, def: 52, spd: 54 },
+    signature: { name: "Migrator's Rush", power: 64, acc: 0.95, desc: 'A long-haul headbutt powered by thousands of miles.' },
+    desc: 'Royalty of the meadow and veteran of very long flights. Tastes awful to birds — and knows it.',
+    fact: 'Monarchs can travel up to 3,000 miles to their winter forests.',
+    art: {
+      shape: 'classic', pattern: 'monarch', scale: 1.1, icon: '👑',
+      palette: { base1: '#ffb234', base2: '#ff7c0c', accent: '#1a120c', dark: '#110b07', light: '#fff8e8', spot: '#ffffff', glow: '#ffbf55' },
+    },
+  },
+  {
+    id: 'tiger-swallowtail',
+    name: 'Eastern Tiger Swallowtail',
+    latin: 'Papilio glaucus',
+    rarity: 'rare',
+    base: { hp: 58, atk: 62, def: 50, spd: 58 },
+    signature: { name: 'Tiger Gale', power: 64, acc: 0.94, desc: 'Striped wings whip up a roaring gust.' },
+    desc: 'Golden wings in tiger stripes and a tailcoat to match. Glides like it owns the place.',
+    fact: 'Females can be either yellow-and-black or smoky dark.',
+    art: {
+      shape: 'swallowtail', pattern: 'tiger', scale: 1.12, icon: '🐅',
+      palette: { base1: '#ffe463', base2: '#ffc425', accent: '#1b1710', dark: '#110e09', light: '#fff6c8', spot: '#4a7fe0', glow: '#ffe680' },
+    },
+  },
+  {
+    id: 'blue-morpho',
+    name: 'Blue Morpho',
+    latin: 'Morpho menelaus',
+    rarity: 'rare',
+    base: { hp: 56, atk: 58, def: 48, spd: 64 },
+    signature: { name: 'Azure Flash', power: 63, acc: 0.96, desc: "A blinding blue flash. It's a structural colour thing." },
+    desc: "Not actually blue — it's a trick of the light. Blink and you'll still see electric azure.",
+    fact: 'Microscopic wing scales scatter light to create the blue.',
+    art: {
+      shape: 'classic', pattern: 'morpho', scale: 1.1, icon: '🌊',
+      palette: { base1: '#3ad8ff', base2: '#1556ff', accent: '#0d1528', dark: '#070c17', light: '#eafcff', spot: '#ffffff', glow: '#56e2ff' },
+    },
+  },
+
+  // --------------------------------------------------------------- EPIC
+  {
+    id: 'purple-emperor',
+    name: 'Purple Emperor',
+    latin: 'Apatura iris',
+    rarity: 'epic',
+    base: { hp: 64, atk: 68, def: 56, spd: 62 },
+    signature: { name: 'Imperial Dive', power: 68, acc: 0.93, desc: 'Drops from above with aristocratic disdain.' },
+    desc: 'A reclusive aristocrat with a taste for tree sap and the odd stinky cheese. Iridescent violet when the light is right.',
+    fact: 'Males patrol high in oak treetops, chasing anything that moves.',
+    art: {
+      shape: 'classic', pattern: 'emperor', scale: 1.12, icon: '🔮',
+      palette: { base1: '#3c294b', base2: '#221628', accent: '#9874ff', dark: '#150d19', light: '#fffaf2', spot: '#f3a23c', glow: '#b99cff' },
+    },
+  },
+  {
+    id: 'peacock',
+    name: 'Peacock Butterfly',
+    latin: 'Aglais io',
+    rarity: 'epic',
+    base: { hp: 66, atk: 66, def: 60, spd: 56 },
+    signature: { name: 'Peacock Gaze', power: 66, acc: 0.94, desc: 'Four eyespots stare down the foe. Deeply unsettling.' },
+    desc: 'Wears four enormous eyespots to startle anybody rude enough to interrupt. Also enjoys a good nettle.',
+    fact: 'It can hiss by rubbing its wings together when startled.',
+    art: {
+      shape: 'classic', pattern: 'peacock', scale: 1.08, icon: '🦚',
+      palette: { base1: '#e4632c', base2: '#9b3220', accent: '#291611', dark: '#190d0a', light: '#f3d7a3', spot: '#4d8dff', glow: '#ff9366' },
+    },
+  },
+  {
+    id: 'rajah-brooke',
+    name: "Rajah Brooke's Birdwing",
+    latin: 'Trogonoptera brookiana',
+    rarity: 'epic',
+    base: { hp: 66, atk: 72, def: 54, spd: 64 },
+    signature: { name: 'Emerald Swoop', power: 70, acc: 0.93, desc: 'A velvet-and-emerald dive bomb.' },
+    desc: 'Velvet-black with an emerald sash. The national butterfly of Malaysia and a seriously glamorous flyer.',
+    fact: 'Often gathers in crowds beside forest streams to sip minerals.',
+    art: {
+      shape: 'birdwing', pattern: 'rajah', scale: 1.16, icon: '💚',
+      palette: { base1: '#1b2826', base2: '#0c1312', accent: '#1cf2a2', dark: '#060a09', light: '#c9ffe8', spot: '#5affc5', glow: '#2dffb0' },
+    },
+  },
+
+  // ---------------------------------------------------------- LEGENDARY
+  {
+    id: 'kaiser-i-hind',
+    name: 'Kaiser-i-Hind',
+    latin: 'Teinopalpus imperialis',
+    rarity: 'legendary',
+    base: { hp: 74, atk: 82, def: 64, spd: 76 },
+    signature: { name: 'Emerald Storm', power: 73, acc: 0.92, desc: 'An iridescent squall from the high Himalayas.' },
+    desc: 'A jewel of the eastern Himalayas. Emerald, gold, and a little splash of rosy pink near the tails.',
+    fact: 'Lives in misty mountain forests at 6,000–10,000 feet.',
+    art: {
+      shape: 'swallowtail', pattern: 'kaiser', scale: 1.16, icon: '💎',
+      palette: { base1: '#54d671', base2: '#0f9b6a', accent: '#f6cf52', dark: '#093a2d', light: '#f5ffd9', spot: '#ff5b9a', glow: '#c6f26b' },
+    },
+  },
+  {
+    id: 'queen-alexandra',
+    name: "Queen Alexandra's Birdwing",
+    latin: 'Ornithoptera alexandrae',
+    rarity: 'legendary',
+    base: { hp: 82, atk: 84, def: 68, spd: 64 },
+    signature: { name: "Queen's Command", power: 76, acc: 0.91, desc: 'A wingbeat of pure royal authority. Duck.' },
+    desc: 'The largest butterfly on Earth, with a wingspan that means business. Cream bands, teal sheen, zero modesty.',
+    fact: 'Females can reach a wingspan of nearly 11 inches.',
+    art: {
+      shape: 'birdwing', pattern: 'queen', scale: 1.3, icon: '🏆',
+      palette: { base1: '#163030', base2: '#0a1616', accent: '#27ddb6', dark: '#040a0a', light: '#ffefb0', spot: '#ffd45c', glow: '#4af0d0' },
+    },
+  },
+];
+
+export const SPECIES_BY_ID = Object.fromEntries(SPECIES.map((s) => [s.id, s]));
+
+export const SPECIES_BY_RARITY = RARITY_ORDER.reduce((acc, r) => {
+  acc[r] = SPECIES.filter((s) => s.rarity === r);
+  return acc;
+}, {});
+
+// ---------------------------------------------------------------------------
+// Small utilities
+// ---------------------------------------------------------------------------
+let uidCounter = 0;
+export function uid(prefix = 'id') {
+  uidCounter += 1;
+  return `${prefix}_${Date.now().toString(36)}_${uidCounter.toString(36)}_${Math.floor(Math.random() * 46656).toString(36)}`;
+}
+
+export function rand(min, max) { return min + Math.random() * (max - min); }
+export function randInt(min, max) { return Math.floor(rand(min, max + 1)); }
+export function pick(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
+export function clamp(v, min, max) { return Math.max(min, Math.min(max, v)); }
+export function shuffle(arr) {
+  const a = arr.slice();
+  for (let i = a.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
+/** Deterministic PRNG for repeatable wing art per individual. */
+export function mulberry32(seed) {
+  let a = (seed >>> 0) || 1;
+  return function next() {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Butterflies: stats, levelling, wild generation
+// ---------------------------------------------------------------------------
+export function xpNeeded(level) {
+  return Math.round(30 + level * 16 + level * level * 0.6);
+}
+
+export function calcStats(speciesId, level, variance = 1) {
+  const species = SPECIES_BY_ID[speciesId];
+  const r = RARITIES[species.rarity];
+  const lvl = 1 + 0.085 * (level - 1);
+  return {
+    hp: Math.round((species.base.hp * 1.8 + 10) * r.mult * (1 + 0.075 * (level - 1)) * variance),
+    atk: Math.round(species.base.atk * r.mult * lvl * variance),
+    def: Math.round(species.base.def * r.mult * lvl * variance),
+    spd: Math.round(species.base.spd * r.mult * lvl * variance),
+  };
+}
+
+export function getStats(bf) {
+  return calcStats(bf.speciesId, bf.level, bf.variance ?? 1);
+}
+
+export function getSpecies(bfOrId) {
+  const id = typeof bfOrId === 'string' ? bfOrId : bfOrId.speciesId;
+  return SPECIES_BY_ID[id];
+}
+
+export function getRarity(bfOrRarity) {
+  const id = typeof bfOrRarity === 'string' ? bfOrRarity : bfOrRarity.rarity;
+  return RARITIES[id] ?? RARITIES.common;
+}
+
+export function createWild(speciesId, opts = {}) {
+  const species = SPECIES_BY_ID[speciesId];
+  const r = RARITIES[species.rarity];
+  const level = opts.level ?? randInt(r.levels[0], r.levels[1]);
+  const variance = opts.variance ?? Number(rand(0.97, 1.03).toFixed(3));
+  const seed = opts.seed ?? randInt(1, 9999999);
+  const stats = calcStats(speciesId, level, variance);
+  return {
+    id: opts.id ?? uid('w'),
+    speciesId, rarity: species.rarity, level, variance, seed, stats,
+    hp: stats.maxHp, calmed: false, initial: Boolean(opts.initial), tierIndex: opts.tierIndex ?? 0,
+  };
+}
+
+/** Weighted rarity for respawns. */
+export function rollRarity() {
+  const table = [
+    ['common', 0.48], ['uncommon', 0.3], ['rare', 0.15], ['epic', 0.055], ['legendary', 0.015],
+  ];
+  let roll = Math.random();
+  for (const [rarity, weight] of table) {
+    roll -= weight;
+    if (roll <= 0) return rarity;
+  }
+  return 'common';
+}
+
+export function createCaught(wild) {
+  const species = SPECIES_BY_ID[wild.speciesId];
+  return {
+    id: uid('b'),
+    speciesId: wild.speciesId,
+    rarity: species.rarity,
+    level: wild.level,
+    xp: 0,
+    energy: randInt(78, 96),
+    bond: 5,
+    variance: wild.variance ?? 1,
+    seed: wild.seed ?? randInt(1, 9999999),
+    fed: 0,
+    caughtAt: Date.now(),
+  };
+}
+
+export function catchChance(wild, calmed = false) {
+  const r = RARITIES[wild.rarity];
+  const bonus = calmed ? r.calmBonus : 0;
+  return Math.min(0.97, Math.round((r.catch + bonus) * 100) / 100);
+}
+
+// ---------------------------------------------------------------------------
+// Moves
+// ---------------------------------------------------------------------------
+export function getMoves(bf) {
+  const species = SPECIES_BY_ID[bf.speciesId];
+  return [
+    {
+      id: 'signature', name: species.signature.name, power: species.signature.power,
+      acc: species.signature.acc, kind: 'attack', icon: species.art.icon,
+      desc: species.signature.desc,
+    },
+    {
+      id: 'bash', name: 'Flutter Bash', power: 40, acc: 0.98, kind: 'attack', icon: '💥',
+      desc: 'A dependable flying shoulder-barge.',
+    },
+    {
+      id: 'dazzle', name: 'Dazzle Dust', power: 0, acc: 0.9, kind: 'status', icon: '✨',
+      desc: "A puff of glittering scales. Lowers the foe's Attack by one stage.",
+    },
+    {
+      id: 'sip', name: 'Nectar Sip', power: 0, acc: 1, kind: 'heal', heal: 0.34, once: true, icon: '🍯',
+      desc: 'A restorative slurp. Restores 34% HP, once per duel.',
+    },
+  ];
+}
+
+export function stageMultiplier(stage) {
+  return 1 + 0.2 * clamp(stage, -2, 2);
+}
+
+/**
+ * Resolve an attack. Returns { damage, crit, missed }.
+ * The formula is deliberately simple and readable: stronger rarity & higher
+ * level raise both HP and Attack, so a rarer butterfly hits harder and lasts longer.
+ */
+export function computeDamage(attacker, defender, move, attackerMods, defenderMods, rng = Math.random) {
+  if (rng() > move.acc) return { damage: 0, missed: true, crit: false };
+  const aStats = getStats(attacker);
+  const dStats = getStats(defender);
+  const atk = aStats.atk * stageMultiplier(attackerMods.atk);
+  const def = dStats.def * stageMultiplier(defenderMods.def);
+  const rMult = getRarity(attacker).rank;
+  const critChance = 0.06 + rMult * 0.025;
+  const crit = rng() < critChance;
+  const roll = 0.88 + rng() * 0.2;
+  const levelGrowth = 1 + 0.075 * (attacker.level - 1);
+  let damage = move.power * 0.5 * (atk / def) * levelGrowth * roll;
+  if (crit) damage *= 1.45;
+  return { damage: Math.max(1, Math.round(damage)), crit, missed: false };
+}
+
+// ---------------------------------------------------------------------------
+// Endless supply of witty battle commentary
+// ---------------------------------------------------------------------------
+export const QUIPS = {
+  hit: [
+    '{a} lands {move} right on the antennae!',
+    '{move} connects! {d} did not see that coming.',
+    'A solid hit! {d} spins like a sycamore seed.',
+    '{a} delivers {move} with tremendous flutter.',
+    'Direct hit! Somewhere, a flower loses a petal.',
+  ],
+  crit: [
+    'A critical hit! {move} was absolutely personal.',
+    'Ooh, a weak spot! {a} found it with {move}.',
+    'CRITICAL! {d} will be feeling that at breakfast.',
+  ],
+  miss: [
+    '{a} misses! {d} politely steps aside.',
+    '{move} sails past. Awkward.',
+    'A gust at the wrong moment — {a} whiffs completely.',
+  ],
+  status: [
+    '{a} shakes out a cloud of Dazzle Dust. {d} is seeing stars!',
+    'Dazzle Dust! {d} cannot stop squinting.',
+    '{d} is dazzled. Its Attack drops like a stone.',
+  ],
+  statusFail: [
+    '{a} shakes out Dazzle Dust — but {d} is already as dazzled as it can be.',
+    'More sparkles? {d} just shrugs them off.',
+  ],
+  heal: [
+    '{a} sips deep from the nectar cup. Much better!',
+    '{a} takes a restorative slurp. Ahh, floral.',
+    'Nectar Sip! {a} looks positively refreshed.',
+  ],
+  healFull: [
+    '{a} tries to sip nectar, but is already completely full.',
+    '{a} is too stuffed for another drop.',
+  ],
+  healUsed: [
+    '{a} is out of nectar sips for this duel!',
+    'The nectar cup is empty. Should have sipped earlier.',
+  ],
+  win: [
+    'Victory! The wild butterfly is worn out and calmed.',
+    'A flutteringly fine win!',
+    'The meadow erupts in tiny, silent applause.',
+  ],
+  lose: [
+    'Oh, wings! Your butterfly needs a rest.',
+    'Defeat — but every butterfly learns from a tumble.',
+    'The wild butterfly prevails. Time for a snack and a rematch.',
+  ],
+  start: [
+    'A wild {d} flutters into the ring!',
+    'Go, {a}! The meadow is watching.',
+    'Wings at dawn! {a} versus {d}.',
+    '{d} looks ready for a scrap. {a}, take the stage!',
+  ],
+};
+
+export function formatQuip(template, vars) {
+  return template.replace(/\{(\w+)\}/g, (_, key) => vars[key] ?? '');
+}
