@@ -1,5 +1,7 @@
 # Flutterfield 🦋
 
+**Play online:** https://mastastealth.github.io/flutterfield/
+
 A cozy 3D butterfly-collecting game built with **Three.js** and vanilla JavaScript.
 
 Glide over a sun-dappled meadow, track down 15 real-life butterfly species, catch them, feed them, set a favourite out beside you — and send your dock of five into gleeful side-by-side duels.
