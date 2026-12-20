@@ -10,7 +10,8 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
   SPECIES_BY_ID, RARITIES, clamp, rand, randInt, mulberry32,
 } from './data.js';
-import { getWingCanvas, ROOT_X, ROOT_Y } from './art.js';
+import { getWingCanvas } from './art.js';
+import { getBlenderGeometry, getTaggedGeometry } from './models.js';
 
 // ---------------------------------------------------------------------------
 // Terrain maths
@@ -154,55 +155,51 @@ function getWingTexture(speciesId, seed, maxAniso) {
   return tex;
 }
 
-// Shared body + antennae geometry/materials (one merged body mesh per rig
-// instead of six separate meshes + duplicated lines).
-let _bfBodyGeo = null;
-let _bfAntennaGeo = null;
-const _bfBodyMats = new Map();
-const _bfAntMats = new Map();
+// Blender-authored butterfly/moth bodies and curved wing grids.
+// The species wing painting wraps onto the curved wing mesh via UVs. Bodies are
+// tinted per species from palette-region tags: body, fuzz, head, eye, limb, accent, antenna.
+let _bfWingGeo = null;
+let _bfBodyMat = null;
+const _bfBodyGeoCache = new Map();
 const _bfRoyalMats = new Map();
 
-function getBfBodyGeo() {
-  if (_bfBodyGeo) return _bfBodyGeo;
-  const parts = [];
-  const abd = new THREE.CapsuleGeometry(0.042, 0.36, 4, 8); abd.rotateX(Math.PI / 2); abd.translate(0, -0.012, -0.25); parts.push(abd);
-  const th = new THREE.SphereGeometry(0.088, 10, 8); th.scale(0.92, 0.88, 1.28); th.translate(0, 0.005, 0.02); parts.push(th);
-  const head = new THREE.SphereGeometry(0.06, 10, 8); head.translate(0, 0.015, 0.165); parts.push(head);
-  for (const s of [-1, 1]) {
-    const club = new THREE.SphereGeometry(0.018, 6, 5); club.scale(0.8, 0.8, 1.7); club.translate(s * 0.165, 0.155, 0.45); parts.push(club);
+function getBfWingGeo() {
+  if (!_bfWingGeo) _bfWingGeo = getBlenderGeometry('wing');
+  return _bfWingGeo;
+}
+function getBfBodyMat() {
+  if (!_bfBodyMat) {
+    _bfBodyMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.54, metalness: 0.04 });
   }
-  _bfBodyGeo = mergeGeometries(parts, false);
-  parts.forEach((p) => p.dispose());
-  return _bfBodyGeo;
+  return _bfBodyMat;
 }
-function getBfAntennaGeo() {
-  if (_bfAntennaGeo) return _bfAntennaGeo;
-  const positions = [];
-  for (const s of [-1, 1]) {
-    const pts = [
-      new THREE.Vector3(s * 0.025, 0.05, 0.19), new THREE.Vector3(s * 0.075, 0.095, 0.28),
-      new THREE.Vector3(s * 0.13, 0.135, 0.38), new THREE.Vector3(s * 0.165, 0.155, 0.45),
-    ];
-    const p = new THREE.CatmullRomCurve3(pts).getPoints(7);
-    for (let i = 0; i < p.length - 1; i += 1) positions.push(p[i].x, p[i].y, p[i].z, p[i + 1].x, p[i + 1].y, p[i + 1].z);
+function bfBodyPalette(species) {
+  const p = species.art.palette;
+  const dark = new THREE.Color(p.dark || '#1c140f');
+  const base1 = new THREE.Color(p.base1 || p.base2 || p.accent || '#b88a56');
+  const base2 = new THREE.Color(p.base2 || p.base1 || p.accent || '#8e623c');
+  const light = new THREE.Color(p.light || '#fff2d6');
+  const accent = new THREE.Color(p.accent || p.dark || '#33261c');
+  const limb = dark.clone().lerp(new THREE.Color('#2e1e12'), 0.45).multiplyScalar(0.9);
+  const eye = new THREE.Color('#0c0907');
+  if (species.kind === 'moth') {
+    const body = dark.clone().lerp(base2, 0.52).lerp(new THREE.Color('#5a4634'), 0.16);
+    const fuzz = base1.clone().lerp(light, 0.38).lerp(base2, 0.14);
+    const head = body.clone().lerp(dark, 0.25);
+    const antenna = base1.clone().lerp(light, 0.40).lerp(new THREE.Color('#d9b26c'), 0.20);
+    return [body, fuzz, head, eye, limb, accent, antenna];
   }
-  _bfAntennaGeo = new THREE.BufferGeometry();
-  _bfAntennaGeo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  return _bfAntennaGeo;
+  const body = dark.clone().lerp(base2, 0.34).lerp(new THREE.Color('#4a3428'), 0.28);
+  const fuzz = base2.clone().lerp(new THREE.Color('#e8cba6'), 0.42).lerp(light, 0.12);
+  const head = body.clone().lerp(dark, 0.20);
+  return [body, fuzz, head, eye, limb, accent, limb.clone()];
 }
-function getBfBodyMat(species) {
-  if (_bfBodyMats.has(species.id)) return _bfBodyMats.get(species.id);
-  const bodyColor = new THREE.Color(species.art.palette.dark).lerp(new THREE.Color('#4a3428'), 0.35);
-  const mat = new THREE.MeshStandardMaterial({ color: bodyColor, roughness: 0.58, metalness: 0.06 });
-  _bfBodyMats.set(species.id, mat);
-  return mat;
-}
-function getBfAntMat(species) {
-  if (_bfAntMats.has(species.id)) return _bfAntMats.get(species.id);
-  const bodyColor = new THREE.Color(species.art.palette.dark).lerp(new THREE.Color('#4a3428'), 0.35);
-  const mat = new THREE.LineBasicMaterial({ color: bodyColor });
-  _bfAntMats.set(species.id, mat);
-  return mat;
+function getBfBodyGeo(species) {
+  if (_bfBodyGeoCache.has(species.id)) return _bfBodyGeoCache.get(species.id);
+  const baseName = species.kind === 'moth' ? 'body_moth' : 'body_butterfly';
+  const geo = getTaggedGeometry(baseName, bfBodyPalette(species));
+  _bfBodyGeoCache.set(species.id, geo);
+  return geo;
 }
 
 function createButterflyRig(speciesId, seed, opts = {}) {
@@ -219,31 +216,26 @@ function createButterflyRig(speciesId, seed, opts = {}) {
     emissiveIntensity: 0.06 + rarity.sparkle * 0.105,
     alphaTest: 0.28, side: THREE.DoubleSide, roughness: 0.58, metalness: 0.0,
   });
-  const wingGeo = new THREE.PlaneGeometry(1, 1, 1, 1);
-  const mx = 0.5 - ROOT_X, mz = ROOT_Y - 0.5;
+  // Curved Blender wing grid in root-local space (already UV-mapped 1:1 to the
+  // 512px species wing painting; mirrored for the left wing by leftPivot).
+  const wingGeo = getBfWingGeo();
 
   const meshR = new THREE.Mesh(wingGeo, wingMat);
-  meshR.rotation.x = Math.PI / 2;
-  meshR.position.set(mx, 0, mz);
   meshR.castShadow = true;
   const rightPivot = new THREE.Group();
   rightPivot.add(meshR);
 
   const meshL = new THREE.Mesh(wingGeo, wingMat);
-  meshL.rotation.x = Math.PI / 2;
-  meshL.position.set(mx, 0, mz);
   meshL.castShadow = true;
   const leftPivot = new THREE.Group();
   leftPivot.scale.x = -1;
   leftPivot.add(meshL);
   group.add(rightPivot, leftPivot);
 
-  // Body + antennae — merged, shared geometry & cached materials.
-  const bodyMesh = new THREE.Mesh(getBfBodyGeo(), getBfBodyMat(species));
+  // Sculpted Blender body (thorax, abdomen, head, eyes, legs, antennae, fur).
+  const bodyMesh = new THREE.Mesh(getBfBodyGeo(species), getBfBodyMat());
   bodyMesh.castShadow = true;
   group.add(bodyMesh);
-  const antennae = new THREE.LineSegments(getBfAntennaGeo(), getBfAntMat(species));
-  group.add(antennae);
   let royal = null;
   if (['queen', 'kaiser'].includes(species.art.pattern)) {
     if (!_bfRoyalMats.has(species.id)) {
@@ -803,89 +795,186 @@ class HiddenPupaAgent {
 }
 
 // ---- friendly locals: snails, bees, dragonflies -----------------------------
-const _friendGeoCache = new Map();
+// All three friends are Blender-authored models decoded from src/models.generated.js.
+// Bodies/shells carry baked linear vertex colours; wings use a runtime-painted
+// translucent venation atlas mapped across each wing blade by UVs.
 let _friendMat = null;
-let _friendWingMat = null;
-let _beeWingGeo = null;
-let _dragonWingGeo = null;
+let _friendShellMat = null;
+let _beeWingMat = null;
+let _dragonWingMat = null;
 
-function buildSnailGeo() {
-  const parts = [];
-  const add = (g, col) => pushColoredNI(parts, g, col);
-  let g = new THREE.SphereGeometry(1, 8, 5); g.scale(0.17, 0.075, 0.42); g.translate(0, 0.078, -0.02); add(g, '#d9c29a');
-  g = new THREE.SphereGeometry(1, 7, 5); g.scale(0.13, 0.11, 0.17); g.translate(0, 0.13, 0.34); add(g, '#e1cba4');
-  for (const s of [-1, 1]) {
-    g = new THREE.CylinderGeometry(0.018, 0.024, 0.2, 5);
-    g.translate(0, 0.1, 0); g.rotateX(0.35); g.rotateZ(s * 0.3); g.translate(s * 0.06, 0.21, 0.42); add(g, '#cfb48b');
-    g = new THREE.SphereGeometry(0.036, 6, 5); g.translate(s * 0.125, 0.4, 0.5); add(g, '#3b2c22');
+function getFriendMat() {
+  if (!_friendMat) {
+    _friendMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0.02 });
   }
-  // spiral amber shell
-  g = new THREE.SphereGeometry(1, 10, 7); g.scale(0.24, 0.23, 0.29); g.translate(0, 0.275, -0.1); add(g, '#b97b42');
-  g = new THREE.TorusGeometry(0.22, 0.07, 6, 14); g.rotateX(Math.PI / 2); g.scale(1, 0.9, 1.1); g.translate(0, 0.28, -0.1); add(g, '#98602f');
-  g = new THREE.TorusGeometry(0.145, 0.045, 5, 12); g.rotateX(Math.PI / 2); g.translate(0.012, 0.385, -0.1); add(g, '#e7c486');
-  g = new THREE.SphereGeometry(0.085, 7, 5); g.translate(0.015, 0.44, -0.085); add(g, '#8e5a2d');
-  return mergeAndDispose(parts);
+  return _friendMat;
 }
-function buildBeeGeo() {
-  const parts = [];
-  const add = (g, col) => pushColoredNI(parts, g, col);
-  let g = new THREE.SphereGeometry(1, 8, 5); g.scale(0.115, 0.105, 0.22); g.translate(0, 0, -0.12); add(g, '#2e251d');
-  for (const z of [-0.07, -0.17]) {
-    g = new THREE.SphereGeometry(1, 8, 4); g.scale(0.12, 0.109, 0.038); g.translate(0, 0, z); add(g, '#f6c336');
+function getFriendShellMat() {
+  if (!_friendShellMat) {
+    _friendShellMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.26, metalness: 0.08 });
   }
-  g = new THREE.SphereGeometry(1, 8, 5); g.scale(0.14, 0.13, 0.135); g.translate(0, 0.012, 0.1); add(g, '#d99c2e');
-  g = new THREE.SphereGeometry(1, 6, 4); g.scale(0.148, 0.125, 0.095); g.translate(0, 0.035, 0.125); add(g, '#f3c45a');
-  g = new THREE.SphereGeometry(0.095, 7, 5); g.translate(0, 0.018, 0.24); add(g, '#2b221b');
-  for (const s of [-1, 1]) {
-    g = new THREE.SphereGeometry(0.035, 6, 4); g.translate(s * 0.062, 0.052, 0.278); add(g, '#15110e');
+  return _friendShellMat;
+}
+
+function paintBeeWingCanvas() {
+  const c = document.createElement('canvas');
+  c.width = 256; c.height = 96;
+  const ctx = c.getContext('2d');
+  // Translucent honey-to-gossamer membrane (the wing mesh supplies the silhouette).
+  const g = ctx.createLinearGradient(0, 0, 256, 96);
+  g.addColorStop(0, 'rgba(255,238,188,0.58)');
+  g.addColorStop(0.42, 'rgba(238,247,238,0.40)');
+  g.addColorStop(1, 'rgba(210,238,255,0.26)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 256, 96);
+  // soft sheen bands
+  const sheen = ctx.createLinearGradient(0, 12, 256, 84);
+  sheen.addColorStop(0, 'rgba(255,255,255,0)');
+  sheen.addColorStop(0.45, 'rgba(255,255,255,0.22)');
+  sheen.addColorStop(0.62, 'rgba(255,255,255,0.04)');
+  sheen.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = sheen;
+  ctx.fillRect(0, 0, 256, 96);
+
+  const rootX = 14, rootY = 48;
+  const margins = [[66, 10], [114, 5], [162, 6], [208, 14], [242, 30], [253, 49], [244, 67], [212, 82], [166, 89], [115, 89], [66, 81], [28, 66]];
+  // radial veins
+  ctx.lineCap = 'round';
+  for (let i = 0; i < margins.length; i += 1) {
+    const [mx, my] = margins[i];
+    const cx = rootX + (mx - rootX) * 0.52;
+    const cy = rootY + (my - rootY) * 0.44 + (my < rootY ? -4 : 4);
+    ctx.strokeStyle = i === 0 || i === margins.length - 1 ? 'rgba(88,64,36,0.68)' : 'rgba(93,68,38,0.46)';
+    ctx.lineWidth = i < 2 || i > margins.length - 3 ? 1.5 : 1.05;
+    ctx.beginPath();
+    ctx.moveTo(rootX, rootY);
+    ctx.quadraticCurveTo(cx, cy, mx, my);
+    ctx.stroke();
   }
-  return mergeAndDispose(parts);
-}
-function buildDragonflyGeo(variant = 0) {
-  const parts = [];
-  const add = (g, col) => pushColoredNI(parts, g, col);
-  const cols = variant % 2 === 0
-    ? { tail: '#2d8fc4', stripe: '#8fe0f2', thorax: '#3a7a87', head: '#2b6479', eye: '#7ee3f2' }
-    : { tail: '#2aa882', stripe: '#a8f2c8', thorax: '#2f7f70', head: '#25635b', eye: '#8ff0c4' };
-  let g = new THREE.CapsuleGeometry(0.037, 0.38, 3, 6); g.rotateX(Math.PI / 2); g.translate(0, 0, -0.34); add(g, cols.tail);
-  for (const z of [-0.21, -0.34, -0.47]) {
-    g = new THREE.SphereGeometry(1, 6, 4); g.scale(0.045, 0.045, 0.03); g.translate(0, 0, z); add(g, cols.stripe);
+  // cross veins
+  ctx.strokeStyle = 'rgba(95,70,42,0.34)';
+  ctx.lineWidth = 0.8;
+  for (const cx of [76, 128, 180, 218]) {
+    const spread = (cx - rootX) / (256 - rootX);
+    for (let k = 1; k < 4; k += 1) {
+      const i = Math.round(k * (margins.length - 1) / 4) + (cx > 150 ? 1 : 0);
+      const [ax, ay] = margins[Math.max(0, i - (k === 2 ? 0 : 1))];
+      const [bx, by] = margins[Math.min(margins.length - 1, i + 1)];
+      const x0 = rootX + (ax - rootX) * spread * 1.04;
+      const y0 = rootY + (ay - rootY) * spread * 0.94;
+      const x1 = rootX + (bx - rootX) * spread * 1.04;
+      const y1 = rootY + (by - rootY) * spread * 0.94;
+      ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+    }
   }
-  g = new THREE.SphereGeometry(1, 8, 6); g.scale(0.09, 0.085, 0.125); g.translate(0, 0.008, 0.0); add(g, cols.thorax);
-  g = new THREE.SphereGeometry(1, 7, 5); g.scale(0.078, 0.075, 0.068); g.translate(0, 0.02, 0.14); add(g, cols.head);
-  for (const s of [-1, 1]) {
-    g = new THREE.SphereGeometry(1, 7, 5); g.scale(0.058, 0.064, 0.055); g.translate(s * 0.056, 0.045, 0.165); add(g, cols.eye);
+  // warm basal cells
+  ctx.fillStyle = 'rgba(184,126,48,0.22)';
+  ctx.beginPath(); ctx.ellipse(36, 48, 26, 19, 0, 0, Math.PI * 2); ctx.fill();
+  return c;
+}
+
+function paintDragonflyWingCanvas() {
+  const c = document.createElement('canvas');
+  c.width = 512; c.height = 96;
+  const ctx = c.getContext('2d');
+  // Glassy, slightly iridescent membrane.
+  const g = ctx.createLinearGradient(0, 0, 512, 96);
+  g.addColorStop(0, 'rgba(220,248,255,0.46)');
+  g.addColorStop(0.35, 'rgba(198,240,255,0.30)');
+  g.addColorStop(0.65, 'rgba(228,228,255,0.25)');
+  g.addColorStop(1, 'rgba(210,248,242,0.20)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 512, 96);
+  const gloss = ctx.createLinearGradient(0, 30, 512, 60);
+  gloss.addColorStop(0, 'rgba(255,255,255,0)');
+  gloss.addColorStop(0.42, 'rgba(255,255,255,0.18)');
+  gloss.addColorStop(0.58, 'rgba(255,255,255,0.03)');
+  gloss.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = gloss;
+  ctx.fillRect(0, 0, 512, 96);
+
+  const rootX = 12, rootY = 48;
+  const marginY = [33, 24, 17, 11, 8, 10, 20, 32, 46, 62, 74, 82, 85, 82, 74, 64];
+  const nLong = 5;
+  // longitudinal veins
+  for (let k = 0; k < nLong; k += 1) {
+    const f = k / (nLong - 1);
+    const edgeY = lerpLocal(28, 68, f);
+    ctx.strokeStyle = k === 0 ? 'rgba(28,48,60,0.68)' : 'rgba(36,62,78,0.5)';
+    ctx.lineWidth = k === 0 ? 1.8 : 1.0;
+    ctx.beginPath();
+    ctx.moveTo(rootX, rootY);
+    ctx.bezierCurveTo(130, lerpLocal(47, 49, f), 300, edgeY - 6 * (0.5 - f), 502, edgeY);
+    ctx.stroke();
   }
-  return mergeAndDispose(parts);
+  // top leading-edge vein
+  ctx.strokeStyle = 'rgba(26,44,56,0.72)';
+  ctx.lineWidth = 2.0;
+  ctx.beginPath();
+  ctx.moveTo(rootX, rootY - 3);
+  ctx.bezierCurveTo(120, 28, 260, 15, 502, 18);
+  ctx.stroke();
+
+  // fine cross-vein lattice
+  ctx.strokeStyle = 'rgba(36,60,76,0.34)';
+  ctx.lineWidth = 0.75;
+  for (let x = 52; x < 498; x += 15) {
+    const t = (x - rootX) / (502 - rootX);
+    const top = rootY - lerpLocal(12, 30, t);
+    const bot = rootY + lerpLocal(15, 35, t);
+    for (let k = 0; k < nLong - 1; k += 1) {
+      const f = k / (nLong - 1);
+      const f2 = (k + 1) / (nLong - 1);
+      const y0 = top + (bot - top) * f;
+      const y1 = top + (bot - top) * f2;
+      ctx.beginPath();
+      ctx.moveTo(x + (k % 2 === 0 ? 3 : -2), y0);
+      ctx.lineTo(x - (k % 2 === 0 ? 2 : -3), y1);
+      ctx.stroke();
+    }
+  }
+  // pterostigma (dark wing spot near the leading tip)
+  ctx.fillStyle = 'rgba(35,44,50,0.72)';
+  ctx.beginPath();
+  ctx.moveTo(420, 20); ctx.lineTo(448, 17); ctx.lineTo(449, 24); ctx.lineTo(421, 27); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,0.22)';
+  ctx.fillRect(423, 21, 21, 2);
+
+  // root tint
+  ctx.fillStyle = 'rgba(80,126,134,0.22)';
+  ctx.beginPath(); ctx.ellipse(34, 48, 30, 18, 0, 0, Math.PI * 2); ctx.fill();
+  return c;
 }
-function getFriendGeo(key) {
-  if (_friendGeoCache.has(key)) return _friendGeoCache.get(key);
-  let geo;
-  if (key === 'snail') geo = buildSnailGeo();
-  else if (key === 'bee') geo = buildBeeGeo();
-  else geo = buildDragonflyGeo(key === 'dragonfly-1' ? 1 : 0);
-  _friendGeoCache.set(key, geo);
-  return geo;
+function lerpLocal(a, b, t) { return a + (b - a) * t; }
+
+function getFriendWingTexture(kind, maxAniso) {
+  const key = `friend-wing:${kind}`;
+  if (textureCache.has(key)) return textureCache.get(key);
+  const canvas = kind === 'bee' ? paintBeeWingCanvas() : paintDragonflyWingCanvas();
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = Math.min(8, maxAniso || 4);
+  tex.needsUpdate = true;
+  textureCache.set(key, tex);
+  return tex;
 }
-function getBeeWingGeo() {
-  if (_beeWingGeo) return _beeWingGeo;
-  const parts = [];
-  let g = new THREE.SphereGeometry(1, 6, 2); g.scale(0.23, 0.014, 0.115); g.rotateY(-0.24); g.translate(0.2, 0, 0.06);
-  parts.push(g.index ? g.toNonIndexed() : g);
-  g = new THREE.SphereGeometry(1, 6, 2); g.scale(0.175, 0.013, 0.09); g.rotateY(0.28); g.translate(0.17, 0, -0.055);
-  parts.push(g.index ? g.toNonIndexed() : g);
-  _beeWingGeo = mergeAndDispose(parts);
-  return _beeWingGeo;
-}
-function getDragonWingGeo() {
-  if (_dragonWingGeo) return _dragonWingGeo;
-  const parts = [];
-  let g = new THREE.SphereGeometry(1, 6, 2); g.scale(0.34, 0.011, 0.08); g.rotateY(-0.22); g.translate(0.34, 0, 0.055);
-  parts.push(g.index ? g.toNonIndexed() : g);
-  g = new THREE.SphereGeometry(1, 6, 2); g.scale(0.29, 0.011, 0.074); g.rotateY(0.25); g.translate(0.28, 0, -0.05);
-  parts.push(g.index ? g.toNonIndexed() : g);
-  _dragonWingGeo = mergeAndDispose(parts);
-  return _dragonWingGeo;
+function getFriendWingMat(kind, maxAniso) {
+  if (kind === 'bee') {
+    if (!_beeWingMat) {
+      _beeWingMat = new THREE.MeshStandardMaterial({
+        map: getFriendWingTexture('bee', maxAniso), transparent: true, opacity: 1.0,
+        side: THREE.DoubleSide, roughness: 0.32, metalness: 0.0, depthWrite: false,
+      });
+    }
+    return _beeWingMat;
+  }
+  if (!_dragonWingMat) {
+    _dragonWingMat = new THREE.MeshStandardMaterial({
+      map: getFriendWingTexture('dragonfly', maxAniso), transparent: true, opacity: 1.0,
+      side: THREE.DoubleSide, roughness: 0.24, metalness: 0.02, depthWrite: false,
+    });
+  }
+  return _dragonWingMat;
 }
 
 class FriendAgent {
@@ -900,28 +989,31 @@ class FriendAgent {
     this.readyAt = 0;
     this.radius = kind === 'dragonfly' ? FRIEND_RADIUS + 0.7 : kind === 'snail' ? FRIEND_RADIUS - 0.3 : FRIEND_RADIUS;
     this.cooldown = kind === 'dragonfly' ? 30000 : kind === 'bee' ? 35000 : 40000;
-    if (!_friendMat) _friendMat = new THREE.MeshLambertMaterial({ vertexColors: true });
-    if (!_friendWingMat) {
-      _friendWingMat = new THREE.MeshStandardMaterial({ color: '#e9f8ff', transparent: true, opacity: 0.46, roughness: 0.25, metalness: 0, side: THREE.DoubleSide, depthWrite: false });
-    }
+    getFriendMat();
     this.group = new THREE.Group();
-    const bodyKey = kind === 'snail' ? 'snail' : kind === 'bee' ? 'bee' : `dragonfly-${variant % 2}`;
-    this.body = new THREE.Mesh(getFriendGeo(bodyKey), _friendMat);
-    this.group.add(this.body);
-    this.pickTargets = [this.body];
-    if (kind === 'bee' || kind === 'dragonfly') {
-      const isBee = kind === 'bee';
-      this.group.scale.setScalar(isBee ? 1.55 : 1.28);
-      const wingGeo = isBee ? getBeeWingGeo() : getDragonWingGeo();
-      const py = isBee ? 0.11 : 0.07, pz = isBee ? 0.03 : 0.02;
-      this.rightPivot = new THREE.Group(); this.rightPivot.position.set(0, py, pz);
-      const wr = new THREE.Mesh(wingGeo, _friendWingMat); this.rightPivot.add(wr);
-      this.leftPivot = new THREE.Group(); this.leftPivot.position.set(0, py, pz); this.leftPivot.scale.x = -1;
-      const wl = new THREE.Mesh(wingGeo, _friendWingMat); this.leftPivot.add(wl);
-      this.group.add(this.rightPivot, this.leftPivot);
-      this.pickTargets.push(wr, wl);
-    } else {
+    if (kind === 'snail') {
+      // Two Blender meshes: soft matte body + glossy spiral shell.
+      this.body = new THREE.Mesh(getBlenderGeometry('snail_body'), _friendMat);
+      this.shell = new THREE.Mesh(getBlenderGeometry('snail_shell'), getFriendShellMat());
+      this.group.add(this.body, this.shell);
+      this.pickTargets = [this.body, this.shell];
       this.group.scale.setScalar(1.25);
+    } else {
+      const isBee = kind === 'bee';
+      const bodyName = isBee ? 'bee_body' : (variant % 2 === 0 ? 'dragonfly_body_0' : 'dragonfly_body_1');
+      this.body = new THREE.Mesh(getBlenderGeometry(bodyName), _friendMat);
+      this.group.add(this.body);
+      this.group.scale.setScalar(isBee ? 1.55 : 1.28);
+      const wingGeo = getBlenderGeometry(isBee ? 'bee_wing' : 'dragonfly_wing');
+      const wingMat = getFriendWingMat(kind, world.maxAniso);
+      const py = isBee ? 0.132 : 0.078;
+      const pz = isBee ? 0.050 : 0.024;
+      this.rightPivot = new THREE.Group(); this.rightPivot.position.set(0, py, pz);
+      const wr = new THREE.Mesh(wingGeo, wingMat); this.rightPivot.add(wr);
+      this.leftPivot = new THREE.Group(); this.leftPivot.position.set(0, py, pz); this.leftPivot.scale.x = -1;
+      const wl = new THREE.Mesh(wingGeo, wingMat); this.leftPivot.add(wl);
+      this.group.add(this.rightPivot, this.leftPivot);
+      this.pickTargets = [this.body, wr, wl];
     }
     this.pickRig = { pick: { kind: 'friend', id } };
     for (const m of this.pickTargets) m.userData.rig = this.pickRig;

@@ -4,3 +4,7 @@ dist/
 *.local
 .DS_Store
 Thumbs.db
+
+# Intermediate geometry JSON (regenerate with tools/blender/build_critters.py)
+tools/blender/models.json
+*.blend1

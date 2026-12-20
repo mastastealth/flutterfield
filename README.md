@@ -20,7 +20,24 @@ npm run build     # production build in dist/
 npm run preview   # serve the production build
 ```
 
-No external assets or network calls are needed at runtime: fonts are bundled, and every butterfly, moth, caterpillar, chrysalis, flower, tree, texture and sound is generated in code.
+No external assets or network calls are needed at runtime: fonts are bundled, the critter models are custom-authored in Blender and baked into the JS bundle, and every wing painting, flower, tree, texture and sound is generated in code.
+
+### Critter models (Blender)
+
+The 3D critters are original low-poly models built with **Blender 5.3** by `tools/blender/build_critters.py`:
+
+- **Butterflies & moths** — sculpted thorax/abdomen/head, compound eyes, curled proboscis, six jointed legs, clubbed antennae (butterflies) or feathery bipectinate antennae (moths), soft fur collars, and gently cambered 3D wing grids. Our 25 species wing paintings are UV-mapped onto the curved wings, and bodies are tinted per species from palette-region tags.
+- **Meadow friends** — garden snail with a ridged parametric spiral shell and eye stalks, honeybee with fuzzy thorax, golden-banded abdomen, jointed legs and pollen baskets, plus two dragonfly colour variants with segmented abdomens and large compound eyes. Bee and dragonfly wings are Blender wing blades mapped with runtime-painted translucent venation textures.
+- **Preview scene** — `tools/blender/flutterfield_critters.blend` opens in Blender with every generated mesh arranged and vertex-coloured.
+
+To regenerate after editing the Blender script:
+
+```bash
+blender --background --factory-startup --python tools/blender/build_critters.py
+npm run models:pack     # tools/blender/models.json -> src/models.generated.js
+```
+
+`src/models.generated.js` is auto-generated (quantised base64 geometry) and committed so the game builds without Blender. `src/models.js` decodes it synchronously with no runtime loader or network requests.
 
 ## How to play
 
@@ -68,7 +85,7 @@ Built to stay responsive on integrated graphics such as a **Beelink SER5 MAX** (
 
 - **Adaptive quality tiers** — starts on Balanced and watches the frame-rate. It steps down to **Performance** (no bloom, no shadows, 0.8 pixel-ratio cap, 4.5k grass blades) if it can't hold 52 fps, and climbs to **High** (1.5 pixel-ratio cap, 2048 shadow map, 14k grass, bloom) once the machine sustains ~60. Hysteresis locks prevent rapid flapping. The goal is 60 fps with a hard 30 fps floor.
 - **Manual override** — **? → Graphics quality** offers Auto / High / Balanced / Performance; the choice is saved and the live tier + fps are shown.
-- **Batching & culling** — butterflies use one merged body mesh and shared geometry/materials (4–5 draw calls each instead of 11+); each tree is merged into a single vertex-coloured mesh (26 tree draw calls instead of ~230); pond stones, lily pads and lotus blossoms are merged; flower petals are low-poly (327k → 227k triangles at Performance before shadows/bloom); grass and flowers are instanced.
+- **Batching & culling** — each butterfly/moth is 3 draw calls: one Blender body mesh (legs, antennae, fur included) plus two curved wing meshes sharing one cached geometry and material. Friend bodies share cached Blender geometries (snail 2 meshes, bee/dragonfly 3). Each tree is merged into a single vertex-coloured mesh (26 tree draw calls instead of ~230); pond stones, lily pads and lotus blossoms are merged; grass and flowers are instanced.
 - **No live backdrop blur** — backdrop-filter was removed from HUD/dock/minimap layers because it forces costly compositing over an animating WebGL canvas every frame.
 - **Pause when hidden** — while any modal is open, and for the entire duel screen, the 3D meadow's render loop is paused; battle mode only renders its 2D canvas. Auto-quality sampling ignores paused time and background tabs.
 - **Cheaper shadows & bloom** — Balanced updates dynamic shadows every other frame at 1024²; Performance renders directly without composer/bloom/shadows; High runs the bloom pass at half resolution. Composer tiers skip double tone mapping so the sky stays vivid instead of hazing white.
@@ -78,11 +95,11 @@ Measured on the dev machine at 1200×877 (fps capped near 75 Hz by the display):
 
 | Tier | Draw calls | Triangles/frame | Grass | Shadows | Bloom | Observed FPS |
 | --- | --- | --- | --- | --- | --- | --- |
-| High | ~120–190 | ~310–330k | 14,000 | 2048 | yes | ~75 |
-| Balanced | ~60–190 | ~250–280k | 8,500 | 1024, every 2nd frame | yes | ~75 |
-| Performance | ~45–170 | ~220–230k | 4,500 | off | off | ~75 |
+| High | ~120–190 | ~390–400k | 14,000 | 2048 | yes | ~75 |
+| Balanced | ~60–175 | ~300–355k | 8,500 | 1024, every 2nd frame | yes | ~75 |
+| Performance | ~45–100 | ~250–266k | 4,500 | off | off | ~75 |
 
-Draw calls and triangles vary with how many wild critters, pupae, friends and flowers are in view.
+Draw calls and triangles vary with how many wild critters, pupae, friends and flowers are in view. The Blender art pass raised geometry counts by roughly 60–70k triangles over the earlier procedural critters while keeping draw calls flat; the Performance tier remains the 30 fps floor on integrated GPUs.
 
 ## Project map
 
@@ -90,11 +107,16 @@ Draw calls and triangles vary with how many wild critters, pupae, friends and fl
 index.html            page shell + start screen
 src/main.js           game flow, HUD, dock/popover, encounters, nursery, aviary, guide, minimap, help
 src/scene.js          Three.js meadow, adaptive quality, batching, wild critters, hidden pupae, meadow friends, companion, camera
+src/models.js          synchronous decoder for Blender-authored meshes + per-species body tinting
+src/models.generated.js  auto-generated quantised mesh data (do not edit by hand)
 src/art.js            procedural wing painter + caterpillar/chrysalis art (3D textures & 2D portraits)
 src/battle.js         2D duel theatre: canvas stage, animations, particles, turn logic, overlays
 src/data.js           species, rarities, moves, caterpillar recipes, stat/damage formulas, quips
 src/state.js          save/load, 100-critter collection, release, dock, nursery, hidden finds, leaves, emergence, feeding, rewards
 src/audio.js          tiny Web Audio synthesised sound effects
 src/style.css         UI styling, rarity themes, animations, responsive layout
+tools/blender/build_critters.py  Blender 5.3 critter mesh builder/exporter
+tools/blender/flutterfield_critters.blend  editable Blender preview scene
+tools/build-models.mjs  packs tools/blender/models.json into src/models.generated.js
 .github/workflows/    GitHub Pages deployment
 ```
