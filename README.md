@@ -1,5 +1,7 @@
 # Flutterfield 🦋
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](https://github.com/the-shop/mitnc/blob/main/LICENSE)
+
 **Play online:** https://mastastealth.github.io/flutterfield/
 
 A cozy 3D critter-collecting game built with **Three.js** and vanilla JavaScript.
@@ -120,3 +122,8 @@ tools/blender/flutterfield_critters.blend  editable Blender preview scene
 tools/build-models.mjs  packs tools/blender/models.json into src/models.generated.js
 .github/workflows/    GitHub Pages deployment
 ```
+
+## License
+
+Flutterfield's original work is source-available under the [MIT + NO CLAUDE License (MITNC-1.0)](https://github.com/the-shop/mitnc) — see [`LICENSE`](LICENSE) for the full terms. It grants MIT-style permission to copy, modify, distribute and sell the work to everyone **except Anthropic, PBC and its affiliates**, and reserves all text-and-data-mining rights against them. This is a custom source-available license, not OSI open source. Third-party dependencies keep their own licenses.
+
