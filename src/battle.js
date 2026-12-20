@@ -6,7 +6,7 @@ import {
   clamp, pick, mulberry32, getStats,
 } from './data.js';
 import { drawButterfly, renderPortrait, drawSparkle } from './art.js';
-import { addCaught, grantVictory, recordDefeat, state } from './state.js';
+import { addCaught, grantVictory, recordDefeat, state, COLLECTION_MAX } from './state.js';
 import { sfx } from './audio.js';
 
 const MOVE_META = {
@@ -482,7 +482,7 @@ export class Battle {
   // ---- overlays ------------------------------------------------------------
   _showVictory(rewards) {
     const chance = catchChance(this.wild, true);
-    const r = this.enemyRarity;
+    const atCap = state.collection.length >= COLLECTION_MAX;
     const lvlText = rewards.levelUps > 0
       ? `<div class="reward-levelup">✨ Level up! ${this.player.name} reached <b>Lv. ${rewards.newLevel}</b></div>`
       : '';
@@ -493,7 +493,7 @@ export class Battle {
         <div class="duel-ribbon">Victory</div>
         <div class="duel-sparkles" aria-hidden="true">✦ ✧ ✦</div>
         <h2>What a flutter!</h2>
-        <p class="duel-sub">${this.enemy.name} is worn out and <b>calmed</b>. Calmed butterflies are much easier to catch.</p>
+        <p class="duel-sub">${this.enemy.name} is worn out and <b>calmed</b>. Calmed critters are much easier to catch.</p>
         <div class="duel-rewards">
           <div class="reward-chip"><span class="reward-ico">🍯</span><div><small>Nectar</small><strong>+${rewards.nectarGain}</strong></div></div>
           <div class="reward-chip"><span class="reward-ico">⚡</span><div><small>Experience</small><strong>+${rewards.xpGain} XP</strong></div></div>
@@ -501,15 +501,17 @@ export class Battle {
         </div>
         ${lvlText}
         <div class="duel-actions">
-          <button class="btn btn-primary btn-catch-duel" id="duel-catch-btn" type="button">
-            <span class="btn-ico">🦋</span>
-            <span><strong>Catch ${this.enemy.name}</strong><small>${Math.round(chance * 100)}% chance · calmed bonus applied</small></span>
+          <button class="btn btn-primary btn-catch-duel" id="duel-catch-btn" type="button" ${atCap ? 'disabled' : ''}>
+            <span class="btn-ico">${atCap ? '🪹' : '🦋'}</span>
+            <span><strong>${atCap ? `Collection full (${COLLECTION_MAX}/${COLLECTION_MAX})` : `Catch ${this.enemy.name}`}</strong><small>${atCap ? 'Release a critter from your Aviary, then catch it out in the meadow' : `${Math.round(chance * 100)}% chance · calmed bonus applied`}</small></span>
           </button>
           <button class="btn btn-ghost" id="duel-return-btn" type="button">Return to the meadow</button>
         </div>
-        <p class="duel-fine">If you leave now, ${this.enemy.name} stays in the meadow — still calmed and extra catchable.</p>
+        <p class="duel-fine">${atCap
+          ? `Your collection is at its ${COLLECTION_MAX}-critter limit. ${this.enemy.name} will stay in the meadow, calmed — release someone from the Aviary and come back to catch it.`
+          : `If you leave now, ${this.enemy.name} stays in the meadow — still calmed and extra catchable.`}</p>
       </div>`;
-    this.overlay.querySelector('#duel-catch-btn').addEventListener('click', () => this._attemptCatch());
+    if (!atCap) this.overlay.querySelector('#duel-catch-btn').addEventListener('click', () => this._attemptCatch());
     this.overlay.querySelector('#duel-return-btn').addEventListener('click', () => {
       sfx.click();
       this._finish({ outcome: 'win', wildRemoved: false, caught: false });
@@ -526,11 +528,13 @@ export class Battle {
     sfx.whoosh();
     await this.sleep(950);
     if (this.closed) return;
+    if (state.collection.length >= COLLECTION_MAX) { this._showCollectionFull(); return; }
     const chance = catchChance(this.wild, true);
     const success = Math.random() < chance;
     if (success) {
-      sfx.catchSuccess();
       const res = addCaught(this.wild);
+      if (res.full) { this._showCollectionFull(); return; }
+      sfx.catchSuccess();
       this.hooks.onWildRemoved?.(this.wild.id, 'caught');
       this.removedWild = true;
       this._showCatchResult(true, res);
@@ -540,6 +544,21 @@ export class Battle {
       this.removedWild = true;
       this._showCatchResult(false, null);
     }
+  }
+
+  _showCollectionFull() {
+    this.overlay.dataset.catching = '0';
+    this.overlay.innerHTML = `
+      <div class="duel-card catch-card miss-card cap-modal">
+        <div class="duel-ribbon">🪹 Aviary full · ${state.collection.length}/${COLLECTION_MAX}</div>
+        <h2>No room in the aviary!</h2>
+        <p class="duel-sub">${this.enemy.name} is still resting in the meadow, calm and happy — but your collection has reached its <b>${COLLECTION_MAX}-critter limit</b>. Release a critter from your Aviary, then come back and catch it.</p>
+        <div class="duel-actions"><button class="btn btn-primary" id="duel-full-btn" type="button">Back to the meadow</button></div>
+      </div>`;
+    this.overlay.querySelector('#duel-full-btn').addEventListener('click', () => {
+      sfx.click();
+      this._finish({ outcome: 'win', wildRemoved: false, caught: false });
+    });
   }
 
   _showCatchResult(success, res) {
@@ -581,7 +600,7 @@ export class Battle {
         <div class="duel-ribbon">Defeated</div>
         <h2>Oh, wings!</h2>
         <p class="duel-sub">${this.player.name} needs a breather. ${this.enemy.name} was just too tough this time.</p>
-        <div class="duel-tip"><span>💡</span><p>Tip: rarer butterflies are stronger. Feed your butterfly nectar to restore energy, level it up, or come back with a rarer friend.</p></div>
+        <div class="duel-tip"><span>💡</span><p>Tip: rarer critters are stronger. Feed your dock nectar to restore energy, level up in easier duels, or come back with a rarer friend. Remember you can release unwanted adults to stay under the ${COLLECTION_MAX}-critter limit.</p></div>
         <div class="duel-actions"><button class="btn btn-primary" id="duel-done-btn" type="button">Back to the meadow</button></div>
       </div>`;
     this.overlay.querySelector('#duel-done-btn').addEventListener('click', () => {

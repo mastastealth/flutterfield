@@ -1081,3 +1081,42 @@ kbd {
   .start-feature small { font-size: 12px; line-height: 1.42; }
   .start-tagline { font-size: 15px; line-height: 1.5; margin-bottom: 12px; }
 }
+
+/* ==========================================================================
+   Collection limit, Release, hidden chrysalises & meadow friends
+   ========================================================================== */
+#aviary-btn.is-full { box-shadow: var(--shadow-soft), 0 0 0 2px rgba(222, 114, 82, 0.72); }
+#aviary-btn.is-full .res-icon.aviary { background: linear-gradient(145deg, #ffe3d2, #f5b698); color: #8e3c25; }
+.summary-pill.is-full { background: rgba(255, 233, 221, 0.9); border-color: rgba(206, 104, 74, 0.34); color: #8a3d27; }
+.summary-pill.is-full strong { color: #8a3d27; }
+
+.btn-release {
+  background: rgba(255, 255, 255, 0.5); color: #974a37; border: 1px solid rgba(178, 74, 54, 0.26);
+}
+.btn-release:hover:not(:disabled) { background: rgba(231, 122, 92, 0.14); border-color: rgba(178, 74, 54, 0.45); }
+.btn-release.armed, .btn-release.armed:hover:not(:disabled) {
+  background: #b24a36 !important; color: #fff5ee !important; border-color: #b24a36 !important;
+  box-shadow: 0 6px 16px rgba(150, 52, 34, 0.32);
+}
+.pop-actions .btn-release.pop-release { grid-column: span 2; padding: 7px 10px; font-size: 12.5px; }
+.avi-actions .btn-release.armed { flex: 1 1 100%; }
+
+.cap-emoji { font-size: 50px; line-height: 1; margin: 8px 0 2px; filter: drop-shadow(0 6px 10px rgba(70, 45, 25, 0.16)); }
+.cap-modal .result-badge { background: #f4e5da; color: #8b4a35; }
+.np-count.waiting-room { font-family: var(--font-ui); font-size: 12px; font-weight: 750; color: #a54e37; min-width: 70px; }
+
+.prompt-emoji { font-size: 15px; line-height: 1; }
+.approach-btn.pupa-prompt { background: rgba(52, 42, 22, 0.95); border-color: rgba(255, 224, 138, 0.5); }
+.approach-btn.pupa-prompt .prompt-go { color: #ffe08a; }
+.approach-btn.friend-prompt { background: rgba(28, 48, 34, 0.95); border-color: rgba(255, 230, 160, 0.34); }
+.approach-btn.friend-prompt .prompt-go { color: #ffe6a0; }
+.world-label.pupa-label { background: rgba(52, 42, 22, 0.95); border-color: rgba(255, 224, 138, 0.42); }
+.world-label.pupa-label .wl-name { color: #ffe3a0; }
+.world-label.pupa-label .wl-rar { color: #f6d98e; }
+.world-label.friend-label { background: rgba(28, 48, 34, 0.95); border-color: rgba(255, 230, 160, 0.24); }
+.world-label.friend-label .wl-rar { color: #ffe3a0; }
+
+@media (max-width: 560px) {
+  .avi-actions .btn { font-size: 11.5px; padding: 7px 7px; }
+  .pop-actions .btn-release.pop-release { font-size: 12px; }
+}

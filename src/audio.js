@@ -141,6 +141,27 @@ class SoundKit {
     this.tone(2093, 0.6, { type: 'sine', gain: 0.07, delay: 0.42 });
     this.sparkle();
   }
+  foundPupa() {
+    this.noise(0.26, { gain: 0.08, freq: 1500, sweep: 800, q: 0.7 });
+    [659.25, 880, 1174.7, 1568].forEach((f, i) => this.tone(f, 0.32, { type: 'sine', gain: 0.12, delay: i * 0.08 }));
+    this.sparkle();
+  }
+  release() {
+    this.noise(0.4, { gain: 0.12, freq: 600, sweep: 1500, q: 0.6 });
+    [783.99, 659.25, 880, 1174.7].forEach((f, i) => this.tone(f, 0.2, { type: 'sine', gain: 0.08, delay: i * 0.07 }));
+  }
+  greet(kind) {
+    if (kind === 'bee') {
+      this.tone(196, 0.38, { type: 'sawtooth', gain: 0.035, slide: 18 });
+      this.tone(261.6, 0.3, { type: 'triangle', gain: 0.06, delay: 0.08, slide: 30 });
+    } else if (kind === 'dragonfly') {
+      this.noise(0.3, { gain: 0.07, freq: 2400, sweep: -1100, q: 0.7 });
+      [987.8, 1318.5, 1760].forEach((f, i) => this.tone(f, 0.18, { type: 'triangle', gain: 0.07, delay: i * 0.06 }));
+    } else {
+      this.tone(523.25, 0.2, { type: 'sine', gain: 0.1, slide: 40 });
+      this.tone(783.99, 0.26, { type: 'sine', gain: 0.09, delay: 0.1 });
+    }
+  }
 }
 
 export const sfx = new SoundKit();

@@ -540,7 +540,7 @@ export function createWild(speciesId, opts = {}) {
 /** Weighted rarity for respawns. */
 export function rollRarity() {
   const table = [
-    ['common', 0.48], ['uncommon', 0.3], ['rare', 0.15], ['epic', 0.055], ['legendary', 0.015],
+    ['common', 0.45], ['uncommon', 0.29], ['rare', 0.15], ['epic', 0.075], ['legendary', 0.035],
   ];
   let roll = Math.random();
   for (const [rarity, weight] of table) {

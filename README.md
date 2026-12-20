@@ -4,7 +4,7 @@
 
 A cozy 3D critter-collecting game built with **Three.js** and vanilla JavaScript.
 
-Glide over a sun-dappled meadow, track down **25 real-life species** (15 butterflies and 10 moths), pick up wiggly caterpillars and raise them through chrysalis/cocoon stages, feed your favourites, set one out beside you — and send your dock of five into gleeful side-by-side duels.
+Glide over a sun-dappled meadow, track down **25 real-life species** (15 butterflies and 10 moths), pick up wiggly caterpillars and raise them through chrysalis/cocoon stages, spot hidden chrysalises tucked under trees and flowers, and say hello to snail, bee and dragonfly neighbours. Fill your **100-critter collection**, release extras to make room, feed your favourites, set one out beside you — and send your dock of five into gleeful side-by-side duels. Wild butterflies, moths, caterpillars and hidden pupae keep regenerating, so the meadow never runs empty.
 
 ## Run it
 
@@ -32,21 +32,25 @@ No external assets or network calls are needed at runtime: fonts are bundled, an
 | Zoom in / out | mouse wheel |
 | Jump the camera to a spot | click the **Meadow Map** |
 | Approach a butterfly/moth, or pick up a caterpillar | get close, then press `E`, click it, or click the prompt |
+| Investigate a hidden chrysalis / cocoon, or greet a meadow friend | get close, then press `E` or click the prompt |
+| Release an adult to free a collection slot | **Release** on its Aviary card or dock popover (click twice to confirm) |
 | Open a docked critter | click its slot in the bottom dock |
 | Close panels | `Esc` |
 | Duel moves | click, or `1`–`4` |
 
 ### The loop
 
-1. **Explore** — 22 wild butterflies and moths flutter, hover and perch around the meadow, and 5 wild caterpillars inch around flower drifts. Rarer species live further out; the minimap shows adults as rarity-coloured dots and caterpillars as lime inchworms.
-2. **Catch** — each species/rarity has a base catch chance. A failed swing lets it flutter away, and a new wild one wanders in later.
-3. **Send out & duel** — instead of catching, choose **Send Out** and pick a docked critter. Duels are a 2D side-by-side theatre with four moves, stat stages, critical hits, healing, commentary and a results card. Dueling costs 15 energy; winning earns nectar, XP and calms the wild critter, adding up to **+34%** to its catch chance. Rarer species have bigger stat multipliers (Common ×1.00 → Legendary ×2.15) and rare+ critters sparkle in both 3D and 2D.
-4. **Feed your dock** — nectar (5 per feed) restores 30 energy, grants 16 XP and +5 bond; feeding can trigger a level-up. Critters under 15 energy can't duel until fed.
-5. **Caterpillar nursery** — press `E` near a caterpillar to pick it up and store it in the **Nursery**. Feed it leaves (2 leaves per meal, **3 meals** to pupate). Butterflies form a jade chrysalis; moths spin a silk cocoon. About **45 seconds** later it opens on its own into an adult of that species at a **random level** for its rarity, joining your dock (or aviary if the dock is full). Leaves regrow by 1 every **8 seconds** up to 36, even while you're away. Every species has its own caterpillar recipe and host-plant note in the Field Guide.
-6. **Dock of five & Aviary** — caught/raised adults fill empty dock slots, then overflow to the Aviary. Swap them freely, feed them, or **Set Out** one as a 3D companion that flutters beside you.
-7. **Field Guide** — tracks seen/caught counts across all 25 species; discovering a species via its caterpillar reveals its adult card too.
+1. **Explore** — 22 wild butterflies and moths flutter, hover and perch around the meadow, and 5 wild caterpillars inch around flower drifts. Rarer species live further out; the minimap shows adults as rarity-coloured dots and caterpillars as lime inchworms. Removed wildlife wanders back in over time to keep the meadow stocked — fresh arrivals scale in away from you and never pop in behind a modal or duel.
+2. **Hidden pupae** — three wild chrysalises or cocoons hide at a time under leafy nooks, flower drifts or trees, marked by a soft golden glint. Press `E` to investigate: the already-pupated find goes straight to the Nursery and opens in **15–25 seconds**. Removed pupae respawn elsewhere after a short delay, and the prompt calls moths' finds cocoons.
+3. **Meadow friends** — three garden snails, four honeybees and two dragonflies are friendly, non-collectible locals (no minimap markers or storage). Greet them with `E` for a tiny gift and a happy wiggle: snails share **+1 leaf** (40 s cooldown), bees share **+1 nectar** (35 s), and dragonflies bring **+1 nectar & +1 leaf** (30 s).
+4. **Catch & release** — each species/rarity has a base catch chance. A failed swing lets it flutter away, and a replacement wanders in later. Your adult collection (dock + Aviary) is capped at **100**; at 100/100 catches and duels pause on a friendly "Aviary full" notice (the wild critter stays put and calmed). **Release** unwanted adults from an Aviary card or dock popover to free a slot.
+5. **Send out & duel** — instead of catching, choose **Send Out** and pick a docked critter. Duels are a 2D side-by-side theatre with four moves, stat stages, critical hits, healing, commentary and a results card. Dueling costs 15 energy; winning earns nectar, XP and calms the wild critter, adding up to **+34%** to its catch chance. Rarer species have bigger stat multipliers (Common ×1.00 → Legendary ×2.15) and rare+ critters sparkle in both 3D and 2D.
+6. **Feed your dock** — nectar (5 per feed) restores 30 energy, grants 16 XP and +5 bond; feeding can trigger a level-up. Critters under 15 energy can't duel until fed.
+7. **Caterpillar nursery** — press `E` near a caterpillar to pick it up and store it in the **Nursery**. Feed it leaves (2 leaves per meal, **3 meals** to pupate). Butterflies form a jade chrysalis; moths spin a silk cocoon. About **45 seconds** later it opens on its own into an adult of that species at a **random level** for its rarity, joining your dock (or aviary if the dock is full). Found hidden pupae arrive already pupated and are tagged **Found hidden**. At 100/100 a ready pupa waits safely ("Make room") and hatches as soon as you release someone. Leaves regrow by 1 every **8 seconds** up to 36, even while you're away. Every species has its own caterpillar recipe and host-plant note in the Field Guide.
+8. **Dock of five & Aviary** — caught/raised adults fill empty dock slots, then overflow to the Aviary. Swap them freely, feed them, **Release** them, or **Set Out** one as a 3D companion that flutters beside you (releasing a companion clears it).
+9. **Field Guide** — tracks seen/caught counts across all 25 species; discovering a species via its caterpillar or hidden pupa reveals its adult card too.
 
-Progress (collection, dock, companion, nursery, leaves, nectar, field guide, stats, sound, graphics mode) is saved automatically in `localStorage`. Reset from **? → Reset meadow progress** (click twice to confirm).
+Progress (collection, dock, companion, nursery, leaves, nectar, field guide, stats including released/hidden finds/friends greeted, sound, graphics mode) is saved automatically in `localStorage`. Reset from **? → Reset meadow progress** (click twice to confirm).
 
 ## The cast
 
@@ -74,20 +78,22 @@ Measured on the dev machine at 1200×877 (fps capped near 75 Hz by the display):
 
 | Tier | Draw calls | Triangles/frame | Grass | Shadows | Bloom | Observed FPS |
 | --- | --- | --- | --- | --- | --- | --- |
-| High | ~156 | ~320k | 14,000 | 2048 | yes | ~75 |
-| Balanced | ~150 | ~275k | 8,500 | 1024, every 2nd frame | yes | ~75 |
-| Performance | ~73 | ~227k | 4,500 | off | off | ~74 |
+| High | ~120–190 | ~310–330k | 14,000 | 2048 | yes | ~75 |
+| Balanced | ~60–190 | ~250–280k | 8,500 | 1024, every 2nd frame | yes | ~75 |
+| Performance | ~45–170 | ~220–230k | 4,500 | off | off | ~75 |
+
+Draw calls and triangles vary with how many wild critters, pupae, friends and flowers are in view.
 
 ## Project map
 
 ```
 index.html            page shell + start screen
 src/main.js           game flow, HUD, dock/popover, encounters, nursery, aviary, guide, minimap, help
-src/scene.js          Three.js meadow, adaptive quality, batching, wild critters, companion, camera
+src/scene.js          Three.js meadow, adaptive quality, batching, wild critters, hidden pupae, meadow friends, companion, camera
 src/art.js            procedural wing painter + caterpillar/chrysalis art (3D textures & 2D portraits)
 src/battle.js         2D duel theatre: canvas stage, animations, particles, turn logic, overlays
 src/data.js           species, rarities, moves, caterpillar recipes, stat/damage formulas, quips
-src/state.js          save/load, collection, dock, nursery, leaves, emergence, feeding, rewards
+src/state.js          save/load, 100-critter collection, release, dock, nursery, hidden finds, leaves, emergence, feeding, rewards
 src/audio.js          tiny Web Audio synthesised sound effects
 src/style.css         UI styling, rarity themes, animations, responsive layout
 .github/workflows/    GitHub Pages deployment

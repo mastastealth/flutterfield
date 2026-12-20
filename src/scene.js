@@ -18,9 +18,18 @@ import { getWingCanvas, ROOT_X, ROOT_Y } from './art.js';
 export const POND = { x: -19, z: -10 };
 export const APPROACH_RADIUS = 5.6;
 export const CATERPILLAR_RADIUS = 4.4;
+export const HIDDEN_PUPA_RADIUS = 4.1;
+export const FRIEND_RADIUS = 3.6;
 export const BOUNDS_RADIUS = 43;
 const _tmpVec = new THREE.Vector3();
 const _tmpAnchor = new THREE.Vector3();
+
+const FRIEND_LABELS = {
+  snail: { name: 'Garden Snail', emoji: '🐌', sub: 'Meadow friend' },
+  bee: { name: 'Honeybee', emoji: '🐝', sub: 'Pollinator' },
+  dragonfly: { name: 'Dragonfly', emoji: '🐉', sub: 'Pond acrobat' },
+};
+const SPOT_LABELS = { plant: 'leafy plant', flower: 'flower drift', tree: 'tree' };
 const WORLD_SCALE = 1.24;
 
 // Adaptive quality tiers. `auto` starts on balanced and climbs/drops between
@@ -323,7 +332,7 @@ function buildSparkleMeta(rig) {
 // Wild butterfly agent
 // ---------------------------------------------------------------------------
 class WildAgent {
-  constructor(world, wild, home) {
+  constructor(world, wild, home, opts = {}) {
     this.world = world;
     this.wild = wild;
     this.species = SPECIES_BY_ID[wild.speciesId];
@@ -331,6 +340,9 @@ class WildAgent {
     this.rig = createButterflyRig(wild.speciesId, wild.seed, { maxAniso: world.maxAniso, pick: { kind: 'wild', id: wild.id } });
     this.group = this.rig.group;
     world.scene.add(this.group);
+    // Freshly regenerated wildlife flutters in with a quick scale-up.
+    this.spawnAnim = opts.fresh ? 0 : 1;
+    if (opts.fresh) this.group.scale.setScalar(this.rig.baseScale * 0.4);
     const shape = this.species.art.shape;
     this.flapSpeed = shape === 'birdwing' ? 6.6 : shape === 'swallowtail' ? 7.4 : 8.2 + (wild.seed % 5) * 0.22;
     this.moveSpeed = shape === 'birdwing' ? 1.25 : shape === 'swallowtail' ? 1.45 : 1.5 + (wild.seed % 4) * 0.1;
@@ -378,6 +390,11 @@ class WildAgent {
   update(dt, time) {
     const pos = this.group.position;
     const target = this.target;
+    if (this.spawnAnim < 1) {
+      this.spawnAnim = Math.min(1, this.spawnAnim + dt * 2.1);
+      const p = this.spawnAnim;
+      this.group.scale.setScalar(this.rig.baseScale * (0.4 + 0.6 * (1 - (1 - p) * (1 - p))));
+    }
 
     if (this.state === 'perch') {
       this.timer -= dt;
@@ -640,6 +657,360 @@ class WildCaterpillarAgent {
 }
 
 // ---------------------------------------------------------------------------
+// Hidden chrysalises & cocoons, leafy nooks, and friendly meadow locals
+// ---------------------------------------------------------------------------
+function pushColoredNI(parts, g, col) {
+  const ni = g.index ? g.toNonIndexed() : g;
+  if (ni !== g) g.dispose();
+  parts.push(colorize(ni, col));
+}
+function mergeAndDispose(parts) {
+  const merged = mergeGeometries(parts, false);
+  parts.forEach((p) => p.dispose());
+  return merged;
+}
+
+// Leafy rosette nooks: chrysalises can hide beneath them.
+const _nookGeos = [];
+let _nookMat = null;
+function getNookGeometry(variant = 0) {
+  if (_nookGeos[variant]) return _nookGeos[variant];
+  const rnd = mulberry32(9311 + variant * 577);
+  const cols = variant ? ['#5d9c52', '#6fae5b', '#4a8748'] : ['#4f8c4a', '#5d9c52', '#68a857'];
+  const parts = [];
+  for (let i = 0; i < 9; i += 1) {
+    const g = new THREE.SphereGeometry(0.5, 5, 3);
+    const len = 0.84 + rnd() * 0.5;
+    g.scale(0.42, 0.055, len);
+    g.translate(0, 0, len * 0.45);
+    g.rotateX(0.28 + rnd() * 0.34);
+    g.rotateY((i / 9) * Math.PI * 2 + rnd() * 0.4);
+    g.translate((rnd() - 0.5) * 0.24, 0.04 + rnd() * 0.05, (rnd() - 0.5) * 0.24);
+    pushColoredNI(parts, g, cols[i % cols.length]);
+  }
+  const knot = new THREE.SphereGeometry(0.16, 6, 4);
+  knot.scale(1, 0.5, 1); knot.translate(0, 0.08, 0);
+  pushColoredNI(parts, knot, '#3f763f');
+  _nookGeos[variant] = mergeAndDispose(parts);
+  return _nookGeos[variant];
+}
+function getNookMat() {
+  if (!_nookMat) _nookMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+  return _nookMat;
+}
+
+// 3D chrysalis (jade teardrop) or cocoon (silken oval) hanging from a twig.
+const _pupaGeoCache = new Map();
+let _pupaMat = null;
+function getPupaGeometry(species) {
+  if (_pupaGeoCache.has(species.id)) return _pupaGeoCache.get(species.id);
+  const pal = species.art.palette;
+  const parts = [];
+  const add = (g, col) => pushColoredNI(parts, g, col);
+  // twig + silk thread + a little hood leaf
+  const thread = new THREE.CylinderGeometry(0.011, 0.011, 0.15, 5);
+  thread.translate(0, 0.43, 0); add(thread, '#efe4c9');
+  const twig = new THREE.CylinderGeometry(0.024, 0.032, 0.36, 5);
+  twig.rotateZ(Math.PI / 2); twig.rotateY(0.38); twig.translate(0.08, 0.51, 0); add(twig, '#7a5a3d');
+  const hood = new THREE.SphereGeometry(1, 6, 3);
+  hood.scale(0.21, 0.03, 0.33); hood.rotateZ(0.55); hood.translate(-0.15, 0.5, 0); add(hood, '#5f9e55');
+
+  if (species.kind === 'butterfly') {
+    const jade = new THREE.Color(pal.base2).lerp(new THREE.Color('#8fd6a0'), 0.58);
+    const cA = `#${jade.getHexString()}`;
+    const cL = `#${jade.clone().lerp(new THREE.Color('#ffffff'), 0.38).getHexString()}`;
+    const cD = `#${jade.clone().lerp(new THREE.Color('#113a2b'), 0.42).getHexString()}`;
+    const pts = [
+      new THREE.Vector2(0.012, 0.36), new THREE.Vector2(0.12, 0.3), new THREE.Vector2(0.205, 0.12),
+      new THREE.Vector2(0.212, -0.06), new THREE.Vector2(0.16, -0.22), new THREE.Vector2(0.075, -0.35), new THREE.Vector2(0.012, -0.4),
+    ];
+    const body = new THREE.LatheGeometry(pts, 8);
+    body.scale(1, 1, 0.88); add(body, cA);
+    // glossy chitin ridges
+    const ridge1 = new THREE.TorusGeometry(0.197, 0.02, 5, 10);
+    ridge1.rotateX(Math.PI / 2); ridge1.translate(0, 0.07, 0); add(ridge1, cL);
+    const ridge2 = new THREE.TorusGeometry(0.158, 0.016, 5, 10);
+    ridge2.rotateX(Math.PI / 2); ridge2.translate(0, -0.13, 0); add(ridge2, cD);
+    // golden crown dots on the front
+    for (const [dx, dy, dz, r] of [[-0.06, 0.2, 0.17, 0.036], [0.065, 0.15, 0.18, 0.04], [0, 0.06, 0.19, 0.043], [0.045, -0.06, 0.185, 0.031], [-0.04, -0.18, 0.16, 0.027]]) {
+      const d = new THREE.SphereGeometry(r, 6, 5); d.translate(dx, dy, dz); add(d, '#f5d27a');
+    }
+    const cap = new THREE.SphereGeometry(0.072, 6, 5); cap.translate(0, 0.35, 0); add(cap, cL);
+  } else {
+    const silk = new THREE.Color(pal.light).lerp(new THREE.Color('#ead7b0'), 0.58);
+    const cS = `#${silk.getHexString()}`;
+    const cD = `#${silk.clone().lerp(new THREE.Color('#6f5a3c'), 0.36).getHexString()}`;
+    const cL = `#${silk.clone().lerp(new THREE.Color('#ffffff'), 0.42).getHexString()}`;
+    const wrap = new THREE.SphereGeometry(1, 6, 3);
+    wrap.scale(0.27, 0.37, 0.045); wrap.rotateZ(-0.5); wrap.translate(-0.07, -0.01, -0.17); add(wrap, pal.base2);
+    const body = new THREE.SphereGeometry(1, 9, 7);
+    body.scale(0.215, 0.34, 0.195); body.translate(0, -0.02, 0); add(body, cS);
+    const band = new THREE.TorusGeometry(0.203, 0.036, 5, 12);
+    band.rotateX(Math.PI / 2); band.scale(1, 1, 0.92); band.translate(0, 0.05, 0); add(band, pal.accent);
+    const w1 = new THREE.TorusGeometry(0.208, 0.012, 4, 12); w1.rotateX(Math.PI / 2); w1.translate(0, 0.2, 0); add(w1, cL);
+    const w2 = new THREE.TorusGeometry(0.204, 0.012, 4, 12); w2.rotateX(Math.PI / 2); w2.translate(0, -0.15, 0); add(w2, cD);
+    for (const [dx, dy, dz, r] of [[-0.08, 0.18, 0.14, 0.03], [0.09, 0.02, 0.17, 0.034], [0.02, -0.2, 0.16, 0.028], [-0.11, -0.08, 0.13, 0.026]]) {
+      const d = new THREE.SphereGeometry(r, 6, 5); d.translate(dx, dy, dz); add(d, '#f4d27a');
+    }
+  }
+  const merged = mergeAndDispose(parts);
+  _pupaGeoCache.set(species.id, merged);
+  return merged;
+}
+
+class HiddenPupaAgent {
+  constructor(world, pupa, spot) {
+    this.world = world;
+    this.pupa = pupa;
+    this.spot = spot;
+    this.species = SPECIES_BY_ID[pupa.speciesId];
+    this.rarity = RARITIES[pupa.rarity];
+    if (!_pupaMat) _pupaMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0.05 });
+    this.group = new THREE.Group();
+    this.mesh = new THREE.Mesh(getPupaGeometry(this.species), _pupaMat);
+    this.group.add(this.mesh);
+    // a soft glint peeking out from the hiding place
+    this.sparkMat = new THREE.SpriteMaterial({
+      map: makeSparkleTexture(), color: new THREE.Color(this.rarity.sparkle > 0 ? this.rarity.border : '#ffe7a0'),
+      transparent: true, opacity: 0.7, depthWrite: false, blending: THREE.AdditiveBlending, fog: false,
+    });
+    this.spark = new THREE.Sprite(this.sparkMat);
+    this.spark.position.set(0.3, 0.18, 0.28);
+    this.spark.scale.setScalar(0.4);
+    this.group.add(this.spark);
+    this.group.position.set(spot.x, spot.y, spot.z);
+    this.group.rotation.y = spot.rot ?? rand(0, Math.PI * 2);
+    this.group.scale.setScalar(spot.type === 'tree' ? 1.15 : 1.05);
+    world.scene.add(this.group);
+    this.phase = rand(0, Math.PI * 2);
+    this.pickRig = { pick: { kind: 'pupa', id: pupa.id } };
+    this.mesh.userData.rig = this.pickRig;
+    this.pickTargets = [this.mesh];
+  }
+
+  update(dt, time) {
+    this.group.rotation.z = Math.sin(time * 1.5 + this.phase) * 0.055;
+    const tw = 0.5 + 0.5 * Math.sin(time * 3.1 + this.phase);
+    this.sparkMat.opacity = 0.22 + tw * 0.68;
+    this.spark.scale.setScalar(0.28 + tw * 0.28);
+    this.spark.position.y = 0.16 + Math.sin(time * 1.9 + this.phase) * 0.08;
+  }
+
+  dispose() {
+    this.world.scene.remove(this.group);
+    this.sparkMat.dispose();
+  }
+}
+
+// ---- friendly locals: snails, bees, dragonflies -----------------------------
+const _friendGeoCache = new Map();
+let _friendMat = null;
+let _friendWingMat = null;
+let _beeWingGeo = null;
+let _dragonWingGeo = null;
+
+function buildSnailGeo() {
+  const parts = [];
+  const add = (g, col) => pushColoredNI(parts, g, col);
+  let g = new THREE.SphereGeometry(1, 8, 5); g.scale(0.17, 0.075, 0.42); g.translate(0, 0.078, -0.02); add(g, '#d9c29a');
+  g = new THREE.SphereGeometry(1, 7, 5); g.scale(0.13, 0.11, 0.17); g.translate(0, 0.13, 0.34); add(g, '#e1cba4');
+  for (const s of [-1, 1]) {
+    g = new THREE.CylinderGeometry(0.018, 0.024, 0.2, 5);
+    g.translate(0, 0.1, 0); g.rotateX(0.35); g.rotateZ(s * 0.3); g.translate(s * 0.06, 0.21, 0.42); add(g, '#cfb48b');
+    g = new THREE.SphereGeometry(0.036, 6, 5); g.translate(s * 0.125, 0.4, 0.5); add(g, '#3b2c22');
+  }
+  // spiral amber shell
+  g = new THREE.SphereGeometry(1, 10, 7); g.scale(0.24, 0.23, 0.29); g.translate(0, 0.275, -0.1); add(g, '#b97b42');
+  g = new THREE.TorusGeometry(0.22, 0.07, 6, 14); g.rotateX(Math.PI / 2); g.scale(1, 0.9, 1.1); g.translate(0, 0.28, -0.1); add(g, '#98602f');
+  g = new THREE.TorusGeometry(0.145, 0.045, 5, 12); g.rotateX(Math.PI / 2); g.translate(0.012, 0.385, -0.1); add(g, '#e7c486');
+  g = new THREE.SphereGeometry(0.085, 7, 5); g.translate(0.015, 0.44, -0.085); add(g, '#8e5a2d');
+  return mergeAndDispose(parts);
+}
+function buildBeeGeo() {
+  const parts = [];
+  const add = (g, col) => pushColoredNI(parts, g, col);
+  let g = new THREE.SphereGeometry(1, 8, 5); g.scale(0.115, 0.105, 0.22); g.translate(0, 0, -0.12); add(g, '#2e251d');
+  for (const z of [-0.07, -0.17]) {
+    g = new THREE.SphereGeometry(1, 8, 4); g.scale(0.12, 0.109, 0.038); g.translate(0, 0, z); add(g, '#f6c336');
+  }
+  g = new THREE.SphereGeometry(1, 8, 5); g.scale(0.14, 0.13, 0.135); g.translate(0, 0.012, 0.1); add(g, '#d99c2e');
+  g = new THREE.SphereGeometry(1, 6, 4); g.scale(0.148, 0.125, 0.095); g.translate(0, 0.035, 0.125); add(g, '#f3c45a');
+  g = new THREE.SphereGeometry(0.095, 7, 5); g.translate(0, 0.018, 0.24); add(g, '#2b221b');
+  for (const s of [-1, 1]) {
+    g = new THREE.SphereGeometry(0.035, 6, 4); g.translate(s * 0.062, 0.052, 0.278); add(g, '#15110e');
+  }
+  return mergeAndDispose(parts);
+}
+function buildDragonflyGeo(variant = 0) {
+  const parts = [];
+  const add = (g, col) => pushColoredNI(parts, g, col);
+  const cols = variant % 2 === 0
+    ? { tail: '#2d8fc4', stripe: '#8fe0f2', thorax: '#3a7a87', head: '#2b6479', eye: '#7ee3f2' }
+    : { tail: '#2aa882', stripe: '#a8f2c8', thorax: '#2f7f70', head: '#25635b', eye: '#8ff0c4' };
+  let g = new THREE.CapsuleGeometry(0.037, 0.38, 3, 6); g.rotateX(Math.PI / 2); g.translate(0, 0, -0.34); add(g, cols.tail);
+  for (const z of [-0.21, -0.34, -0.47]) {
+    g = new THREE.SphereGeometry(1, 6, 4); g.scale(0.045, 0.045, 0.03); g.translate(0, 0, z); add(g, cols.stripe);
+  }
+  g = new THREE.SphereGeometry(1, 8, 6); g.scale(0.09, 0.085, 0.125); g.translate(0, 0.008, 0.0); add(g, cols.thorax);
+  g = new THREE.SphereGeometry(1, 7, 5); g.scale(0.078, 0.075, 0.068); g.translate(0, 0.02, 0.14); add(g, cols.head);
+  for (const s of [-1, 1]) {
+    g = new THREE.SphereGeometry(1, 7, 5); g.scale(0.058, 0.064, 0.055); g.translate(s * 0.056, 0.045, 0.165); add(g, cols.eye);
+  }
+  return mergeAndDispose(parts);
+}
+function getFriendGeo(key) {
+  if (_friendGeoCache.has(key)) return _friendGeoCache.get(key);
+  let geo;
+  if (key === 'snail') geo = buildSnailGeo();
+  else if (key === 'bee') geo = buildBeeGeo();
+  else geo = buildDragonflyGeo(key === 'dragonfly-1' ? 1 : 0);
+  _friendGeoCache.set(key, geo);
+  return geo;
+}
+function getBeeWingGeo() {
+  if (_beeWingGeo) return _beeWingGeo;
+  const parts = [];
+  let g = new THREE.SphereGeometry(1, 6, 2); g.scale(0.23, 0.014, 0.115); g.rotateY(-0.24); g.translate(0.2, 0, 0.06);
+  parts.push(g.index ? g.toNonIndexed() : g);
+  g = new THREE.SphereGeometry(1, 6, 2); g.scale(0.175, 0.013, 0.09); g.rotateY(0.28); g.translate(0.17, 0, -0.055);
+  parts.push(g.index ? g.toNonIndexed() : g);
+  _beeWingGeo = mergeAndDispose(parts);
+  return _beeWingGeo;
+}
+function getDragonWingGeo() {
+  if (_dragonWingGeo) return _dragonWingGeo;
+  const parts = [];
+  let g = new THREE.SphereGeometry(1, 6, 2); g.scale(0.34, 0.011, 0.08); g.rotateY(-0.22); g.translate(0.34, 0, 0.055);
+  parts.push(g.index ? g.toNonIndexed() : g);
+  g = new THREE.SphereGeometry(1, 6, 2); g.scale(0.29, 0.011, 0.074); g.rotateY(0.25); g.translate(0.28, 0, -0.05);
+  parts.push(g.index ? g.toNonIndexed() : g);
+  _dragonWingGeo = mergeAndDispose(parts);
+  return _dragonWingGeo;
+}
+
+class FriendAgent {
+  constructor(world, kind, id, home, variant = 0) {
+    this.world = world;
+    this.kind = kind;
+    this.id = id;
+    this.home = home;
+    this.variant = variant;
+    this.phase = rand(0, Math.PI * 2);
+    this.happy = 0;
+    this.readyAt = 0;
+    this.radius = kind === 'dragonfly' ? FRIEND_RADIUS + 0.7 : kind === 'snail' ? FRIEND_RADIUS - 0.3 : FRIEND_RADIUS;
+    this.cooldown = kind === 'dragonfly' ? 30000 : kind === 'bee' ? 35000 : 40000;
+    if (!_friendMat) _friendMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+    if (!_friendWingMat) {
+      _friendWingMat = new THREE.MeshStandardMaterial({ color: '#e9f8ff', transparent: true, opacity: 0.46, roughness: 0.25, metalness: 0, side: THREE.DoubleSide, depthWrite: false });
+    }
+    this.group = new THREE.Group();
+    const bodyKey = kind === 'snail' ? 'snail' : kind === 'bee' ? 'bee' : `dragonfly-${variant % 2}`;
+    this.body = new THREE.Mesh(getFriendGeo(bodyKey), _friendMat);
+    this.group.add(this.body);
+    this.pickTargets = [this.body];
+    if (kind === 'bee' || kind === 'dragonfly') {
+      const isBee = kind === 'bee';
+      this.group.scale.setScalar(isBee ? 1.55 : 1.28);
+      const wingGeo = isBee ? getBeeWingGeo() : getDragonWingGeo();
+      const py = isBee ? 0.11 : 0.07, pz = isBee ? 0.03 : 0.02;
+      this.rightPivot = new THREE.Group(); this.rightPivot.position.set(0, py, pz);
+      const wr = new THREE.Mesh(wingGeo, _friendWingMat); this.rightPivot.add(wr);
+      this.leftPivot = new THREE.Group(); this.leftPivot.position.set(0, py, pz); this.leftPivot.scale.x = -1;
+      const wl = new THREE.Mesh(wingGeo, _friendWingMat); this.leftPivot.add(wl);
+      this.group.add(this.rightPivot, this.leftPivot);
+      this.pickTargets.push(wr, wl);
+    } else {
+      this.group.scale.setScalar(1.25);
+    }
+    this.pickRig = { pick: { kind: 'friend', id } };
+    for (const m of this.pickTargets) m.userData.rig = this.pickRig;
+    world.scene.add(this.group);
+    this.yaw = rand(0, Math.PI * 2);
+    if (kind === 'snail') {
+      this.orbit = rand(0, Math.PI * 2);
+      this.dir = Math.random() < 0.5 ? 1 : -1;
+      this.ox = rand(0.5, 0.85); this.oz = this.ox * rand(0.72, 1.0);
+      this.orbitSpeed = rand(0.16, 0.26);
+      const x = home.x + Math.cos(this.orbit) * this.ox, z = home.z + Math.sin(this.orbit) * this.oz;
+      this.group.position.set(x, terrainHeight(x, z) + 0.02, z);
+    } else if (kind === 'bee') {
+      this.a = rand(0, Math.PI * 2);
+      this.dir = Math.random() < 0.5 ? 1 : -1;
+      this.rx = Math.min(2.1, (home.radius || 1.6) * 0.72 + 0.35);
+      this.rz = this.rx * 0.74;
+      this.speed = rand(0.45, 0.75);
+      this.group.position.set(home.x + Math.cos(this.a) * this.rx, Math.max(terrainHeight(home.x, home.z), WATER_Y) + (home.h || 1.05), home.z + Math.sin(this.a) * this.rz);
+    } else {
+      this.a = rand(0, Math.PI * 2);
+      this.dir = Math.random() < 0.5 ? 1 : -1;
+      this.rx = home.rx || 8.6; this.rz = home.rz || 6.4;
+      this.speed = rand(0.75, 1.0);
+      const tx = home.x + Math.cos(this.a) * this.rx, tz = home.z + Math.sin(this.a) * this.rz;
+      this.group.position.set(tx, Math.max(WATER_Y + 1.1, terrainHeight(tx, tz) + 1.15), tz);
+    }
+  }
+
+  interact(now = performance.now()) {
+    if (now < this.readyAt) return { ok: false, wait: this.readyAt - now };
+    this.readyAt = now + this.cooldown;
+    this.happy = 1.15;
+    return { ok: true };
+  }
+
+  update(dt, time) {
+    const pos = this.group.position;
+    const h = this.home;
+    let happyK = 0;
+    if (this.happy > 0) { this.happy = Math.max(0, this.happy - dt); happyK = this.happy / 1.15; }
+    if (this.kind === 'snail') {
+      this.orbit += this.dir * this.orbitSpeed * (0.7 + 0.3 * Math.sin(time * 0.7 + this.phase)) * dt;
+      const tx = h.x + Math.cos(this.orbit) * this.ox + Math.cos(this.orbit * 2 + this.phase) * 0.14;
+      const tz = h.z + Math.sin(this.orbit) * this.oz + Math.sin(this.orbit * 1.7 + this.phase) * 0.12;
+      const dx = tx - pos.x, dz = tz - pos.z;
+      if (Math.abs(dx) + Math.abs(dz) > 0.0005) this.yaw = dampAngle(this.yaw, Math.atan2(dx, dz), 2.2, dt);
+      const hop = Math.abs(Math.sin(happyK * 10)) * 0.1 * happyK;
+      pos.set(tx, terrainHeight(tx, tz) + 0.02 + hop, tz);
+      this.group.rotation.y = this.yaw;
+      this.group.rotation.z = Math.sin(time * 2.1 + this.phase) * 0.03;
+      const stretch = 1 + Math.sin(time * 2.3 + this.phase) * 0.045;
+      this.body.scale.set(1 - (stretch - 1) * 0.5, stretch, 2 - stretch);
+      this.group.scale.setScalar(1.25 * (1 + Math.sin(happyK * 13) * 0.06 * happyK));
+    } else if (this.kind === 'bee') {
+      this.a += this.dir * this.speed * (0.75 + 0.25 * Math.sin(time * 0.9 + this.phase)) * dt;
+      const tx = h.x + Math.cos(this.a) * this.rx + Math.sin(this.a * 2.3 + this.phase) * 0.32;
+      const tz = h.z + Math.sin(this.a) * this.rz + Math.cos(this.a * 1.8 + this.phase) * 0.28;
+      const ty = Math.max(terrainHeight(tx, tz), WATER_Y) + (h.h || 1.05) + Math.sin(time * 2.6 + this.phase) * 0.18 + Math.abs(Math.sin(happyK * 10)) * 0.16 * happyK;
+      const px = pos.x, pz = pos.z;
+      pos.x = damp(pos.x, tx, 4.5, dt); pos.z = damp(pos.z, tz, 4.5, dt); pos.y = damp(pos.y, ty, 4.2, dt);
+      const vx = pos.x - px, vz = pos.z - pz;
+      if (Math.hypot(vx, vz) > 0.0008) this.yaw = dampAngle(this.yaw, Math.atan2(vx, vz), 8, dt);
+      this.group.rotation.y = this.yaw;
+      this.group.rotation.z = clamp(-vx * 5 + Math.sin(time * 1.8 + this.phase) * 0.07, -0.35, 0.35);
+      const flap = 0.22 + Math.sin(time * 56 + this.phase) * 0.68;
+      this.rightPivot.rotation.z = flap; this.leftPivot.rotation.z = -flap;
+      this.group.scale.setScalar(1.55 * (1 + Math.sin(happyK * 15) * 0.07 * happyK));
+    } else {
+      this.a += this.dir * this.speed * (0.8 + 0.22 * Math.sin(time * 0.6 + this.phase)) * dt;
+      const tx = h.x + Math.cos(this.a) * this.rx + Math.cos(this.a * 2.4 + this.phase) * 1.15;
+      const tz = h.z + Math.sin(this.a) * this.rz + Math.sin(this.a * 3 + this.phase) * 0.65;
+      const ty = Math.max(WATER_Y + 0.85, terrainHeight(tx, tz) + 0.9) + Math.sin(time * 2.9 + this.phase) * 0.3 + Math.abs(Math.sin(happyK * 9)) * 0.18 * happyK;
+      const px = pos.x, pz = pos.z;
+      pos.x = damp(pos.x, tx, 3.0, dt); pos.z = damp(pos.z, tz, 3.0, dt); pos.y = damp(pos.y, ty, 3.4, dt);
+      const vx = pos.x - px, vz = pos.z - pz;
+      if (Math.hypot(vx, vz) > 0.001) this.yaw = dampAngle(this.yaw, Math.atan2(vx, vz), 6.5, dt);
+      this.group.rotation.y = this.yaw + happyK * Math.sin(happyK * 8) * 0.6;
+      this.group.rotation.z = clamp(-vx * 10, -0.35, 0.35) + Math.sin(time * 2.2 + this.phase) * 0.06;
+      const flap = 0.07 + Math.sin(time * 38 + this.phase) * 0.17;
+      this.rightPivot.rotation.z = flap; this.leftPivot.rotation.z = -flap;
+      this.group.scale.setScalar(1.28 * (1 + Math.sin(happyK * 14) * 0.08 * happyK));
+    }
+  }
+
+  dispose() { this.world.scene.remove(this.group); }
+}
+
+// ---------------------------------------------------------------------------
 // Flower recipes (merged vertex-coloured geometries)
 // ---------------------------------------------------------------------------
 const FLOWER_COLORS = {
@@ -777,6 +1148,9 @@ export class MeadowWorld {
     this.drag = null;
     this.wilds = new Map();
     this.caterpillars = new Map();
+    this.hiddenPupae = new Map();
+    this.friends = new Map();
+    this.nooks = [];
     this.companion = null;
     this.hovered = null;
     this.nearest = null;
@@ -812,6 +1186,8 @@ export class MeadowWorld {
     this._buildPond();
     this._buildTrees();
     this._buildMeadowPlants();
+    this._buildNooks();
+    this._buildFriends();
     this._buildAmbient();
     this._initPost();
     this._buildLabels();
@@ -1411,6 +1787,66 @@ export class MeadowWorld {
     this.grassMax = placed;
   }
 
+  _buildNooks() {
+    // Leafy rosettes tucked around the meadow — some chrysalises hide beneath them.
+    this.nooks = [];
+    const rnd = mulberry32(77441);
+    let tries = 0;
+    while (this.nooks.length < 6 && tries < 1200) {
+      tries += 1;
+      const ang = rnd() * Math.PI * 2;
+      const rad = 8 + Math.sqrt(rnd()) * 26;
+      const x = Math.cos(ang) * rad, z = Math.sin(ang) * rad;
+      if (pondD(x, z) < 1.45) continue;
+      if (this.clusters.some((c) => Math.hypot(c.x - x, c.z - z) < c.radius + 2.1)) continue;
+      if (this.treeSpecs.some((t) => Math.hypot(t.x - x, t.z - z) < (t.type === 'oak' ? 5.2 : 3.6) * (t.scale || 1))) continue;
+      if (this.nooks.some((n) => Math.hypot(n.x - x, n.z - z) < 6.5)) continue;
+      const variant = this.nooks.length % 2;
+      const mesh = new THREE.Mesh(getNookGeometry(variant), getNookMat());
+      const sc = 1.08 + rnd() * 0.38;
+      mesh.position.set(x, terrainHeight(x, z) - 0.02, z);
+      mesh.rotation.y = rnd() * Math.PI * 2;
+      mesh.scale.set(sc, sc * (0.9 + rnd() * 0.18), sc);
+      this.scene.add(mesh);
+      this.nooks.push({ x, z, mesh });
+    }
+  }
+
+  _buildFriends() {
+    this.friends = new Map();
+    const add = (kind, home, variant = 0) => {
+      const id = `friend_${kind}_${this.friends.size}`;
+      this.friends.set(id, new FriendAgent(this, kind, id, home, variant));
+    };
+    // Garden snails: pond bank, far bank, and the big oak.
+    add('snail', { x: POND.x - 10.4, z: POND.z + 3.4 });
+    add('snail', { x: POND.x + 10.6, z: POND.z - 1.8 });
+    const oak = this.treeSpecs.find((t) => t.type === 'oak') || { x: 10.6, z: -13.2 };
+    add('snail', { x: oak.x + 2.0, z: oak.z + 1.9 });
+    // Honeybees: four flower drifts, one per compass quadrant if possible.
+    const cs = this.clusters
+      .map((c) => ({ ...c, ang: Math.atan2(c.z, c.x), dist: Math.hypot(c.x, c.z) }))
+      .filter((c) => c.dist > 6 && c.radius > 1.5)
+      .sort((a, b) => a.ang - b.ang);
+    const chosen = [];
+    for (let b = 0; b < 4; b += 1) {
+      const lo = -Math.PI + b * (Math.PI / 2), hi = lo + Math.PI / 2;
+      const inB = cs.filter((c) => c.ang >= lo && c.ang < hi).sort((a, c) => Math.abs(a.dist - 18) - Math.abs(c.dist - 18));
+      const c = inB[0];
+      if (c && !chosen.some((ch) => Math.hypot(ch.x - c.x, ch.z - c.z) < 8)) chosen.push(c);
+    }
+    let guard = 0;
+    while (chosen.length < 4 && guard < cs.length * 2) {
+      const c = cs[(guard * 7) % cs.length];
+      guard += 1;
+      if (c && !chosen.some((ch) => Math.hypot(ch.x - c.x, ch.z - c.z) < 8)) chosen.push(c);
+    }
+    chosen.slice(0, 4).forEach((c, i) => add('bee', { x: c.x, z: c.z, radius: Math.min(2.0, c.radius * 0.7 + 0.4), h: 1.0 }, i));
+    // Dragonflies: two acrobats looping over the pond.
+    add('dragonfly', { x: POND.x - 0.5, z: POND.z + 0.3, rx: 8.8, rz: 6.5 }, 0);
+    add('dragonfly', { x: POND.x + 1.2, z: POND.z - 1.2, rx: 10.2, rz: 7.6 }, 1);
+  }
+
   _buildAmbient() {
     // Pollen motes / fireflies drifting through the meadow
     const N = 240;
@@ -1696,6 +2132,11 @@ export class MeadowWorld {
       return d >= dMin && d <= dMax;
     });
     if (!cands.length) cands = this.clusters.slice();
+    // Regenerated wildlife prefers homes away from where the player is looking.
+    if (opts.awayFrom) {
+      const far = cands.filter((c) => Math.hypot(c.x - opts.awayFrom.x, c.z - opts.awayFrom.z) >= (opts.awayFrom.minDist || 10));
+      if (far.length) cands = far;
+    }
     // prefer homes that aren't crowded
     cands = cands.slice().sort((a, b) => {
       const da = Math.abs(Math.hypot(a.x, a.z) - (dMin + dMax) / 2) + (occupied.get(a) || 0) * 5 + Math.random() * 6;
@@ -1708,7 +2149,7 @@ export class MeadowWorld {
   spawnWild(wild, opts = {}) {
     if (this.wilds.has(wild.id)) return;
     const home = this._pickHome(wild.rarity, opts);
-    const agent = new WildAgent(this, wild, home);
+    const agent = new WildAgent(this, wild, home, opts);
     this.wilds.set(wild.id, agent);
   }
 
@@ -1744,6 +2185,81 @@ export class MeadowWorld {
 
   getCaterpillarCount() { return this.caterpillars.size; }
 
+  // ---- hidden chrysalises & cocoons ---------------------------------------
+  _pickHideSpot(opts = {}) {
+    const occupied = [...this.hiddenPupae.values()].map((a) => a.spot);
+    const valid = (x, z) => {
+      if (pondD(x, z) < 1.12) return false;
+      if (Math.hypot(x, z) > BOUNDS_RADIUS + 1.5) return false;
+      return !occupied.some((s) => Math.hypot(s.x - x, s.z - z) < 2.2);
+    };
+    const build = (type) => {
+      const out = [];
+      if (type === 'plant') {
+        for (const n of this.nooks) {
+          const x = n.x + rand(-0.32, 0.32), z = n.z + rand(-0.32, 0.32);
+          if (valid(x, z)) out.push({ type, x, z, y: terrainHeight(x, z) + 0.45, rot: rand(0, Math.PI * 2) });
+        }
+      } else if (type === 'flower') {
+        for (const c of this.clusters) {
+          if (Math.random() > 0.4) continue;
+          const a = rand(0, Math.PI * 2), rr = c.radius * rand(0.45, 0.95);
+          const x = c.x + Math.cos(a) * rr, z = c.z + Math.sin(a) * rr;
+          if (valid(x, z)) out.push({ type, x, z, y: terrainHeight(x, z) + 0.47, rot: rand(0, Math.PI * 2) });
+        }
+      } else {
+        for (const t of this.treeSpecs) {
+          if (Math.hypot(t.x, t.z) > 40) continue;
+          const a = rand(0, Math.PI * 2), off = 1.05 * (t.scale || 1) + 0.4;
+          const x = t.x + Math.cos(a) * off, z = t.z + Math.sin(a) * off;
+          if (valid(x, z)) out.push({ type, x, z, y: terrainHeight(x, z) + 0.52, rot: a });
+        }
+      }
+      return out;
+    };
+    const tryPick = (type) => {
+      let c = build(type);
+      if (!c.length) return null;
+      if (opts.awayFrom) {
+        const far = c.filter((s) => Math.hypot(s.x - opts.awayFrom.x, s.z - opts.awayFrom.z) >= (opts.awayFrom.minDist || 9));
+        if (far.length) c = far;
+      }
+      if (opts.preferNear) {
+        c = c.map((s) => ({ s, k: Math.abs(Math.hypot(s.x, s.z) - 17) + Math.random() * 9 }))
+          .sort((a, b) => a.k - b.k).slice(0, Math.min(8, c.length)).map((o) => o.s);
+      }
+      return c[Math.floor(Math.random() * c.length)];
+    };
+    if (opts.spotType) return tryPick(opts.spotType);
+    const r = Math.random();
+    const order = r < 0.38 ? ['plant', 'tree', 'flower'] : r < 0.68 ? ['tree', 'flower', 'plant'] : ['flower', 'plant', 'tree'];
+    for (const t of order) {
+      const spot = tryPick(t);
+      if (spot) return spot;
+    }
+    return null;
+  }
+
+  spawnHiddenPupa(pupa, opts = {}) {
+    if (this.hiddenPupae.has(pupa.id)) return false;
+    const spot = this._pickHideSpot(opts);
+    if (!spot) return false;
+    const agent = new HiddenPupaAgent(this, pupa, spot);
+    this.hiddenPupae.set(pupa.id, agent);
+    return true;
+  }
+
+  removeHiddenPupa(id) {
+    const a = this.hiddenPupae.get(id);
+    if (!a) return;
+    a.dispose();
+    this.hiddenPupae.delete(id);
+    if (this.hovered === id) this.hovered = null;
+    if (this.nearest === id) { this.nearest = null; this.nearestKind = null; }
+  }
+
+  getHiddenPupaCount() { return this.hiddenPupae.size; }
+
   setCompanion(bf) {
     if (this.companion) {
       this.companion.dispose();
@@ -1771,10 +2287,12 @@ export class MeadowWorld {
     return this.nearestKind === 'wild' && this.nearest && this.wilds.has(this.nearest) ? this.wilds.get(this.nearest) : null;
   }
 
-  /** Unified nearest interactable: { kind: 'wild' | 'caterpillar', agent }. */
+  /** Unified nearest interactable: { kind: 'wild'|'caterpillar'|'pupa'|'friend', agent }. */
   getNearestTarget() {
     if (!this.nearest) return null;
     if (this.nearestKind === 'caterpillar' && this.caterpillars.has(this.nearest)) return { kind: 'caterpillar', agent: this.caterpillars.get(this.nearest) };
+    if (this.nearestKind === 'pupa' && this.hiddenPupae.has(this.nearest)) return { kind: 'pupa', agent: this.hiddenPupae.get(this.nearest) };
+    if (this.nearestKind === 'friend' && this.friends.has(this.nearest)) return { kind: 'friend', agent: this.friends.get(this.nearest) };
     if (this.wilds.has(this.nearest)) return { kind: 'wild', agent: this.wilds.get(this.nearest) };
     return null;
   }
@@ -1805,6 +2323,8 @@ export class MeadowWorld {
     const targets = [];
     for (const a of this.wilds.values()) targets.push(...a.rig.pickTargets);
     for (const a of this.caterpillars.values()) targets.push(...a.pickTargets);
+    for (const a of this.hiddenPupae.values()) targets.push(...a.pickTargets);
+    for (const a of this.friends.values()) targets.push(...a.pickTargets);
     if (this.companion) targets.push(...this.companion.rig.pickTargets);
     const hits = this.raycaster.intersectObjects(targets, false);
     if (!hits.length) return null;
@@ -1826,6 +2346,18 @@ export class MeadowWorld {
       if (!a) return;
       const d = Math.hypot(a.group.position.x - this.targetFocus.x, a.group.position.z - this.targetFocus.z);
       if (d <= CATERPILLAR_RADIUS + 0.8) this.callbacks.onCaterpillarApproach?.(hit.id);
+      else this.callbacks.onFarWild?.(hit.id, d);
+    } else if (hit.kind === 'pupa') {
+      const a = this.hiddenPupae.get(hit.id);
+      if (!a) return;
+      const d = Math.hypot(a.group.position.x - this.targetFocus.x, a.group.position.z - this.targetFocus.z);
+      if (d <= HIDDEN_PUPA_RADIUS + 0.8) this.callbacks.onHiddenPupaFound?.(hit.id);
+      else this.callbacks.onFarWild?.(hit.id, d);
+    } else if (hit.kind === 'friend') {
+      const a = this.friends.get(hit.id);
+      if (!a) return;
+      const d = Math.hypot(a.group.position.x - this.targetFocus.x, a.group.position.z - this.targetFocus.z);
+      if (d <= a.radius + 0.8) this.callbacks.onFriendInteract?.(hit.id);
       else this.callbacks.onFarWild?.(hit.id, d);
     } else if (hit.kind === 'companion') {
       this.callbacks.onCompanionClick?.(hit.id);
@@ -1925,6 +2457,8 @@ export class MeadowWorld {
       if (hover) {
         if (hover.kind === 'wild' && !this.wilds.has(hover.id)) hover = null;
         else if (hover.kind === 'caterpillar' && !this.caterpillars.has(hover.id)) hover = null;
+        else if (hover.kind === 'pupa' && !this.hiddenPupae.has(hover.id)) hover = null;
+        else if (hover.kind === 'friend' && !this.friends.has(hover.id)) hover = null;
         else if (hover.kind === 'companion' && !this.companion) hover = null;
       }
     }
@@ -1945,8 +2479,24 @@ export class MeadowWorld {
       const ratio = d / CATERPILLAR_RADIUS;
       if (d <= CATERPILLAR_RADIUS && ratio < bestRatio) { bestRatio = ratio; nearest = a; nearestKind = 'caterpillar'; }
     }
-    const nearestId = nearest ? (nearestKind === 'wild' ? nearest.wild.id : nearest.critter.id) : null;
-    const nearestKey = nearest ? `${nearestKind}:${nearestId}:${nearestKind === 'wild' && nearest.wild.calmed ? 1 : 0}` : '';
+    for (const a of this.hiddenPupae.values()) {
+      const d = Math.hypot(a.group.position.x - this.targetFocus.x, a.group.position.z - this.targetFocus.z);
+      const ratio = d / HIDDEN_PUPA_RADIUS;
+      if (d <= HIDDEN_PUPA_RADIUS && ratio < bestRatio) { bestRatio = ratio; nearest = a; nearestKind = 'pupa'; }
+    }
+    for (const a of this.friends.values()) {
+      const d = Math.hypot(a.group.position.x - this.targetFocus.x, a.group.position.z - this.targetFocus.z);
+      const ratio = d / a.radius;
+      if (d <= a.radius && ratio < bestRatio) { bestRatio = ratio; nearest = a; nearestKind = 'friend'; }
+    }
+    const nearestId = nearest
+      ? (nearestKind === 'wild' ? nearest.wild.id
+        : nearestKind === 'caterpillar' ? nearest.critter.id
+          : nearestKind === 'pupa' ? nearest.pupa.id : nearest.id)
+      : null;
+    const nearestKey = nearest
+      ? `${nearestKind}:${nearestId}:${nearestKind === 'wild' && nearest.wild.calmed ? 1 : 0}${nearestKind === 'pupa' ? `:${nearest.spot.type}` : ''}`
+      : '';
     if (nearestKey !== this._nearestKey) {
       this._nearestKey = nearestKey;
       this.nearest = nearestId;
@@ -1956,6 +2506,10 @@ export class MeadowWorld {
         info = { kind: 'wild', id: nearest.wild.id, speciesId: nearest.wild.speciesId, rarity: nearest.wild.rarity, level: nearest.wild.level, calmed: nearest.wild.calmed };
       } else if (nearestKind === 'caterpillar' && nearest) {
         info = { kind: 'caterpillar', id: nearest.critter.id, speciesId: nearest.critter.speciesId, rarity: nearest.critter.rarity, level: 0, calmed: false };
+      } else if (nearestKind === 'pupa' && nearest) {
+        info = { kind: 'pupa', id: nearest.pupa.id, speciesId: nearest.pupa.speciesId, rarity: nearest.pupa.rarity, spotType: nearest.spot.type, level: 0, calmed: false };
+      } else if (nearestKind === 'friend' && nearest) {
+        info = { kind: 'friend', id: nearest.id, friendKind: nearest.kind, level: 0, calmed: false };
       }
       this.callbacks.onProximity?.(info);
     }
@@ -1967,6 +2521,8 @@ export class MeadowWorld {
       if (hover.kind === 'companion') target = this.companion;
       else if (hover.kind === 'wild') target = this.wilds.get(hover.id);
       else if (hover.kind === 'caterpillar') target = this.caterpillars.get(hover.id);
+      else if (hover.kind === 'pupa') target = this.hiddenPupae.get(hover.id);
+      else if (hover.kind === 'friend') target = this.friends.get(hover.id);
       if (!target) targetKind = null;
     }
     if (!target && nearest) { target = nearest; targetKind = nearestKind; mode = 'near'; }
@@ -2014,6 +2570,43 @@ export class MeadowWorld {
       const sc = 0.95 + Math.sin(time * 4.2) * 0.07;
       this.ring.scale.set(sc, sc, sc);
       this.ring.material.opacity = 0.6 + Math.sin(time * 4.2) * 0.16;
+    } else if (targetKind === 'pupa') {
+      const d = Math.hypot(target.group.position.x - this.targetFocus.x, target.group.position.z - this.targetFocus.z);
+      const canInteract = mode === 'near' || d <= HIDDEN_PUPA_RADIUS + 0.8;
+      const spotLabel = SPOT_LABELS[target.spot.type] || 'leafy plant';
+      const pupaName = `Hidden ${SPECIES_BY_ID[target.pupa.speciesId]?.kind === 'moth' ? 'Cocoon' : 'Chrysalis'}`;
+      const key = `pupa:${target.pupa.id}:${mode}:${canInteract ? 1 : 0}`;
+      if (key !== this.labelKey) {
+        this.labelKey = key;
+        this.labelEl.className = 'world-label pupa-label';
+        this.labelEl.innerHTML = `<span class="wl-emoji">✨</span><span class="wl-name">${pupaName}</span><span class="wl-rar">Under a ${spotLabel}</span>${canInteract ? '<span class="wl-key">E</span>' : '<span class="wl-hint">glide closer</span>'}`;
+      }
+      _tmpAnchor.copy(target.group.position); _tmpAnchor.y += 0.82;
+      this._placeLabel(_tmpAnchor);
+      this.ring.material.color.set('#ffe08a');
+      this.ring.visible = true;
+      this.ring.position.set(target.group.position.x, Math.max(terrainHeight(target.group.position.x, target.group.position.z), WATER_Y) + 0.07, target.group.position.z);
+      const sc = 0.88 + Math.sin(time * 4.2) * 0.07;
+      this.ring.scale.set(sc, sc, sc);
+      this.ring.material.opacity = 0.55 + Math.sin(time * 4.2) * 0.16;
+    } else if (targetKind === 'friend') {
+      const meta = FRIEND_LABELS[target.kind];
+      const d = Math.hypot(target.group.position.x - this.targetFocus.x, target.group.position.z - this.targetFocus.z);
+      const canInteract = mode === 'near' || d <= target.radius + 0.8;
+      const key = `friend:${target.id}:${mode}:${canInteract ? 1 : 0}`;
+      if (key !== this.labelKey) {
+        this.labelKey = key;
+        this.labelEl.className = 'world-label friend-label';
+        this.labelEl.innerHTML = `<span class="wl-emoji">${meta.emoji}</span><span class="wl-name">${meta.name}</span><span class="wl-rar">${meta.sub}</span>${canInteract ? '<span class="wl-key">E</span>' : '<span class="wl-hint">glide closer</span>'}`;
+      }
+      _tmpAnchor.copy(target.group.position); _tmpAnchor.y += 0.7;
+      this._placeLabel(_tmpAnchor);
+      this.ring.material.color.set('#ffe6a0');
+      this.ring.visible = true;
+      this.ring.position.set(target.group.position.x, Math.max(terrainHeight(target.group.position.x, target.group.position.z), WATER_Y) + 0.06, target.group.position.z);
+      const sc = 0.78 + Math.sin(time * 4.2) * 0.06;
+      this.ring.scale.set(sc, sc, sc);
+      this.ring.material.opacity = 0.5 + Math.sin(time * 4.2) * 0.15;
     } else if (targetKind === 'companion') {
       const sp = SPECIES_BY_ID[target.bf.speciesId];
       if (this.labelKey !== 'companion') {
@@ -2097,6 +2690,8 @@ export class MeadowWorld {
     this._updateCamera(dt, t);
     for (const a of this.wilds.values()) a.update(dt, t);
     if (this.caterpillars.size) for (const a of this.caterpillars.values()) a.update(dt, t);
+    if (this.hiddenPupae.size) for (const a of this.hiddenPupae.values()) a.update(dt, t);
+    if (this.friends.size) for (const a of this.friends.values()) a.update(dt, t);
     if (this.companion) this.companion.update(dt, t);
     this._updateInteractions(t);
     this.sky.position.copy(this.camera.position).setY(0);

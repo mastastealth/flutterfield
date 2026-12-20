@@ -6,6 +6,7 @@ import {
 } from './data.js';
 
 const SAVE_KEY = 'flutterfield-save-v1';
+export const COLLECTION_MAX = 100;
 export const DOCK_MAX = 5;
 export const FEED_COST = 5;
 export const FEED_ENERGY = 30;
@@ -20,6 +21,8 @@ export const FEED_LEAVES_COST = 2;
 export const LEAVES_START = 24;
 export const LEAVES_CAP = 36;
 export const LEAVES_REGEN_MS = 8000;
+export const FOUND_CHRYSALIS_MIN_MS = 15000;
+export const FOUND_CHRYSALIS_MAX_MS = 25000;
 export const GRAPHICS_MODES = ['auto', 'high', 'balanced', 'low'];
 
 export const bus = new EventTarget();
@@ -42,6 +45,7 @@ function defaults() {
     stats: {
       caught: 0, battlesWon: 0, battlesLost: 0, fed: 0, steps: 0,
       raised: 0, caterpillars: 0, nurseryFeeds: 0,
+      released: 0, foundChrysalises: 0, friendsGreeted: 0,
     },
   };
 }
@@ -72,6 +76,7 @@ function sanitize(raw) {
       stage,
       readyAt: stage === 'chrysalis' ? (Number.isFinite(n.readyAt) ? n.readyAt : Date.now() + CHRYSALIS_MS) : 0,
       addedAt: n.addedAt || Date.now(),
+      found: Boolean(n.found),
     });
   }
   const seenIds = new Set();
@@ -93,6 +98,7 @@ function sanitize(raw) {
       caughtAt: b.caughtAt || Date.now(),
     });
   }
+  if (base.collection.length > COLLECTION_MAX) base.collection.length = COLLECTION_MAX;
   const ids = new Set(base.collection.map((b) => b.id));
   base.dock = (Array.isArray(raw.dock) ? raw.dock : []).filter((id) => ids.has(id)).slice(0, DOCK_MAX);
   base.dock = [...new Set(base.dock)];
@@ -194,6 +200,10 @@ export function nurseryCounts() {
 // Collection / dock actions
 // ---------------------------------------------------------------------------
 export function addCaught(wild, opts = {}) {
+  // Hard storage cap: adults fill the Aviary / dock only while there's room.
+  if (state.collection.length >= COLLECTION_MAX) {
+    return { full: true, butterfly: null, inDock: false, isNewSpecies: false };
+  }
   const bf = createCaught(wild);
   state.collection.push(bf);
   state.stats.caught += 1;
@@ -221,6 +231,7 @@ export function addWildCaterpillar(critter) {
     stage: 'caterpillar',
     readyAt: 0,
     addedAt: Date.now(),
+    found: false,
   };
   state.nursery.push(item);
   if (!state.dex[sp.id]) state.dex[sp.id] = { caught: 0, seen: 0 };
@@ -228,6 +239,66 @@ export function addWildCaterpillar(critter) {
   state.stats.caterpillars = (state.stats.caterpillars || 0) + 1;
   notify('caterpillar');
   return item;
+}
+
+/** Take a wild chrysalis/cocoon found hiding in the meadow into the Nursery. */
+export function addFoundChrysalis(pupa) {
+  const sp = SPECIES_BY_ID[pupa.speciesId];
+  if (!sp) return null;
+  const now = Date.now();
+  const item = {
+    id: uid('n'),
+    speciesId: sp.id,
+    seed: Number.isFinite(pupa.seed) ? pupa.seed : randInt(1, 9999999),
+    feeds: FEEDS_TO_PUPATE,
+    stage: 'chrysalis',
+    readyAt: now + randInt(FOUND_CHRYSALIS_MIN_MS, FOUND_CHRYSALIS_MAX_MS),
+    addedAt: now,
+    found: true,
+  };
+  state.nursery.push(item);
+  if (!state.dex[sp.id]) state.dex[sp.id] = { seen: 0, caught: 0 };
+  state.dex[sp.id].seen += 1;
+  state.stats.foundChrysalises = (state.stats.foundChrysalises || 0) + 1;
+  notify('found-chrysalis');
+  return item;
+}
+
+/** Let an adult go free, freeing a slot in the 100-critter collection. */
+export function releaseButterfly(id) {
+  const bf = getButterfly(id);
+  if (!bf) return { ok: false, reason: 'missing' };
+  state.collection = state.collection.filter((b) => b.id !== id);
+  const di = state.dock.indexOf(id);
+  if (di >= 0) state.dock.splice(di, 1);
+  if (state.companionId === id) {
+    state.companionId = null;
+    emit('companion:changed', { butterfly: null });
+  }
+  state.stats.released = (state.stats.released || 0) + 1;
+  notify('release');
+  return { ok: true, butterfly: bf };
+}
+
+/** Friendly meadow locals (snails, bees, dragonflies) share a tiny gift. */
+export function giftFromFriend(kind) {
+  const recipes = {
+    snail: { leaves: 1 },
+    bee: { nectar: 1 },
+    dragonfly: { nectar: 1, leaves: 1 },
+  };
+  const recipe = recipes[kind];
+  if (!recipe) return { ok: false };
+  const given = { nectar: 0, leaves: 0 };
+  if (recipe.nectar) { state.nectar += recipe.nectar; given.nectar = recipe.nectar; }
+  if (recipe.leaves) {
+    const before = state.leaves;
+    state.leaves = Math.min(LEAVES_CAP, state.leaves + recipe.leaves);
+    given.leaves = state.leaves - before;
+  }
+  state.stats.friendsGreeted = (state.stats.friendsGreeted || 0) + 1;
+  notify('friend');
+  return { ok: true, given };
 }
 
 /** Offline-friendly leaf regeneration. Returns the number of new leaves. */
@@ -272,6 +343,8 @@ export function processEmergence(now = Date.now()) {
   if (!due.length) return [];
   const results = [];
   for (const item of due) {
+    // At 100/100 the chrysalis waits safely in the Nursery until a slot frees up.
+    if (state.collection.length >= COLLECTION_MAX) break;
     const idx = state.nursery.findIndex((n) => n.id === item.id);
     if (idx < 0) continue;
     state.nursery.splice(idx, 1);
