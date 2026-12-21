@@ -1264,8 +1264,412 @@ function resolveSpecies(x) {
   return SPECIES[0];
 }
 
+function drawSpecialCritter(ctx, cx, cy, size, species, opts = {}) {
+  const pal = species.art.palette;
+  const rarity = RARITIES[species.rarity];
+  const seed = opts.seed ?? (typeof opts === 'object' ? 1 : 1);
+  const time = opts.time ?? 0;
+  const flap = opts.flapX ?? 1;
+  ctx.save();
+  ctx.globalAlpha *= opts.alpha ?? 1;
+
+  if (opts.glow) {
+    const gg = radGrad(ctx, cx, cy, 0, size * 0.64, [[0, hexA(rarity.color, 0.32)], [0.58, hexA(rarity.color, 0.1)], [1, hexA(rarity.color, 0)]]);
+    ctx.fillStyle = gg;
+    ctx.beginPath(); ctx.arc(cx, cy, size * 0.66, 0, Math.PI * 2); ctx.fill();
+  }
+
+  ctx.translate(cx, cy);
+  const s = size / 232;
+  ctx.scale(s, s);
+
+  if (species.kind === 'snail') {
+    const wob = Math.sin(time * 2.5 + 0.4) * 3.2;
+    // ground shadow + glistening slime trail
+    ctx.fillStyle = 'rgba(22,34,22,.16)';
+    ctx.beginPath(); ctx.ellipse(0, 78, 68, 17, 0, 0, Math.PI * 2); ctx.fill();
+    const trail = ctx.createLinearGradient(0, 56, 0, 118);
+    trail.addColorStop(0, hexA(pal.light, 0.34)); trail.addColorStop(1, hexA(pal.light, 0));
+    ctx.fillStyle = trail;
+    ctx.beginPath(); ctx.ellipse(wob * 0.4, 92, 24, 34, 0, 0, Math.PI * 2); ctx.fill();
+
+    // soft foot / body
+    const bodyGrad = ctx.createLinearGradient(-34, -40, 34, 78);
+    bodyGrad.addColorStop(0, shadeHex(pal.base1, 0.22));
+    bodyGrad.addColorStop(0.55, pal.base1);
+    bodyGrad.addColorStop(1, shadeHex(pal.base2, -0.08));
+    ctx.fillStyle = bodyGrad;
+    ctx.strokeStyle = hexA(pal.dark, 0.55);
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.moveTo(wob * 0.5, -72);
+    ctx.bezierCurveTo(28 + wob, -64, 30, -30, 34, 8);
+    ctx.bezierCurveTo(38, 40, 26, 72, wob * 0.5, 78);
+    ctx.bezierCurveTo(-26, 72, -38, 40, -34, 8);
+    ctx.bezierCurveTo(-30, -30, -28 + wob, -64, wob * 0.5, -72);
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+    // foot ripples
+    ctx.strokeStyle = hexA(pal.light, 0.34); ctx.lineWidth = 2; ctx.lineCap = 'round';
+    for (let i = 0; i < 4; i += 1) {
+      const yy = 16 + i * 13;
+      ctx.beginPath(); ctx.moveTo(-20 + i * 2, yy); ctx.quadraticCurveTo(wob * 0.5, yy + 5, 20 - i * 2, yy); ctx.stroke();
+    }
+
+    // eye stalks (behind head)
+    ctx.strokeStyle = shadeHex(pal.base2, -0.12);
+    ctx.lineWidth = 8; ctx.lineCap = 'round';
+    for (const side of [-1, 1]) {
+      const sway = Math.sin(time * 2.2 + side) * 3.5;
+      const ex = side * 24 + sway, ey = -106;
+      ctx.beginPath();
+      ctx.moveTo(side * 12, -66);
+      ctx.quadraticCurveTo(side * 22 + sway * 0.4, -86, ex, ey);
+      ctx.stroke();
+      // eye bulb
+      ctx.fillStyle = shadeHex(pal.base1, 0.18);
+      ctx.beginPath(); ctx.arc(ex, ey, 11, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = hexA(pal.dark, 0.5); ctx.lineWidth = 2; ctx.stroke();
+      ctx.fillStyle = '#171411'; ctx.beginPath(); ctx.arc(ex + side * 1.5, ey - 1, 5.2, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,.9)'; ctx.beginPath(); ctx.arc(ex + side * 1.5 - 1.6, ey - 2.8, 1.9, 0, Math.PI * 2); ctx.fill();
+    }
+
+    // head
+    const headGrad = ctx.createRadialGradient(-8, -68, 2, wob * 0.5, -58, 34);
+    headGrad.addColorStop(0, shadeHex(pal.base1, 0.3));
+    headGrad.addColorStop(0.65, pal.base1);
+    headGrad.addColorStop(1, shadeHex(pal.base2, -0.05));
+    ctx.fillStyle = headGrad;
+    ctx.beginPath(); ctx.ellipse(wob * 0.5, -58, 27, 21, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = hexA(pal.dark, 0.5); ctx.lineWidth = 2.2; ctx.stroke();
+    // tiny smile
+    ctx.strokeStyle = hexA(pal.dark, 0.7); ctx.lineWidth = 2.2;
+    ctx.beginPath(); ctx.arc(wob * 0.5, -53, 9, 0.18 * Math.PI, 0.82 * Math.PI); ctx.stroke();
+
+    // spiral shell
+    const shellR = 63;
+    const shellGrad = ctx.createRadialGradient(-22, -26, 5, 0, 4, shellR);
+    shellGrad.addColorStop(0, shadeHex(pal.light, 0.18));
+    shellGrad.addColorStop(0.32, shadeHex(pal.base1, 0.2));
+    shellGrad.addColorStop(0.7, pal.base1);
+    shellGrad.addColorStop(1, shadeHex(pal.base2, -0.1));
+    ctx.fillStyle = shellGrad;
+    ctx.beginPath(); ctx.arc(0, 2, shellR, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = hexA(pal.dark, 0.72); ctx.lineWidth = 3.2; ctx.stroke();
+    // outer rim
+    ctx.strokeStyle = hexA(pal.light, 0.5); ctx.lineWidth = 2.2;
+    ctx.beginPath(); ctx.arc(0, 2, shellR - 8, 0.2, Math.PI * 0.95); ctx.stroke();
+    // spiral whorl
+    ctx.strokeStyle = hexA(pal.dark, 0.6); ctx.lineWidth = 5.2; ctx.lineCap = 'round';
+    ctx.beginPath();
+    for (let i = 0; i <= 70; i += 1) {
+      const a = (i / 70) * Math.PI * 5.4;
+      const r = 5 + (i / 70) * 49;
+      const x = Math.cos(a) * r, y = 2 + Math.sin(a) * r;
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+    // coloured inner whorl highlight
+    ctx.strokeStyle = hexA(pal.accent, 0.75); ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    for (let i = 8; i <= 58; i += 1) {
+      const a = (i / 70) * Math.PI * 5.4;
+      const r = 5 + (i / 70) * 49;
+      const x = Math.cos(a) * r, y = 2 + Math.sin(a) * r;
+      if (i === 8) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+    // glossy shell highlights and spots
+    ctx.fillStyle = 'rgba(255,255,255,.38)';
+    ctx.beginPath(); ctx.ellipse(-26, -28, 17, 9, -0.65, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = hexA(pal.spot, 0.8);
+    for (const [sx, sy, sr] of [[26, -22, 5], [38, 16, 4], [12, 44, 3.6], [-34, 24, 4.2]]) {
+      ctx.beginPath(); ctx.arc(sx, sy, sr, 0, Math.PI * 2); ctx.fill();
+    }
+  } else if (species.kind === 'dragonfly') {
+    // dragonfly — top view, glassy wings and long jewelled abdomen
+    const open = 0.42 + 0.58 * flap;
+    ctx.fillStyle = 'rgba(20,32,34,.14)';
+    ctx.beginPath(); ctx.ellipse(0, 22, 80 * open, 26, 0, 0, Math.PI * 2); ctx.fill();
+
+    // wings
+    const drawWing = (side, angle, len, width) => {
+      ctx.save();
+      ctx.translate(side * 9, -8);
+      ctx.scale(side * open, 1);
+      ctx.rotate(angle);
+      const wg = ctx.createLinearGradient(6, 0, len, 0);
+      wg.addColorStop(0, hexA(pal.light, 0.64));
+      wg.addColorStop(0.55, hexA(pal.base1, 0.3));
+      wg.addColorStop(1, hexA(pal.light, 0.16));
+      ctx.fillStyle = wg;
+      ctx.strokeStyle = hexA(pal.dark, 0.55);
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(4, 0);
+      ctx.bezierCurveTo(26, -width, len * 0.7, -width * 1.15, len, -width * 0.14);
+      ctx.bezierCurveTo(len * 1.05, width * 0.2, len * 0.78, width * 0.82, len * 0.6, width * 0.7);
+      ctx.bezierCurveTo(len * 0.34, width * 0.52, 18, width * 0.24, 4, 3);
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+      // veins
+      ctx.strokeStyle = hexA(pal.dark, 0.34); ctx.lineWidth = 1.2;
+      ctx.beginPath(); ctx.moveTo(8, 0); ctx.lineTo(len * 0.9, -width * 0.1); ctx.stroke();
+      for (let k = 1; k <= 4; k += 1) {
+        const u = k / 5;
+        ctx.beginPath(); ctx.moveTo(8 + u * len * 0.52, 0);
+        ctx.quadraticCurveTo(10 + u * len * 0.85, -width * 0.32, 12 + u * len * 0.95, -width * 0.5); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(8 + u * len * 0.52, 0);
+        ctx.quadraticCurveTo(10 + u * len * 0.85, width * 0.32, 12 + u * len * 0.95, width * 0.5); ctx.stroke();
+      }
+      // pterostigma sparkle near tip
+      ctx.fillStyle = hexA(pal.accent, 0.85);
+      ctx.beginPath(); ctx.ellipse(len * 0.82, -width * 0.38, 8, 3, -0.12, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+    };
+    // hind pair first, then fore pair
+    drawWing(-1, -0.16, 96, 22); drawWing(1, -0.16, 96, 22);
+    drawWing(-1, 0.4, 86, 20); drawWing(1, 0.4, 86, 20);
+
+    // legs
+    ctx.strokeStyle = hexA(pal.dark, 0.75); ctx.lineWidth = 2.4; ctx.lineCap = 'round';
+    for (const side of [-1, 1]) {
+      for (let k = 0; k < 3; k += 1) {
+        const ly = -20 + k * 10;
+        ctx.beginPath(); ctx.moveTo(side * 8, ly); ctx.lineTo(side * (19 + k * 2), ly + 4 + k * 2); ctx.stroke();
+      }
+    }
+
+    // abdomen — segmented, tapering toward the tail
+    const segs = 9;
+    for (let i = segs - 1; i >= 0; i -= 1) {
+      const u = i / (segs - 1);
+      const yy = 8 + u * 84;
+      const w = 11.5 - u * 4.2;
+      const grad = ctx.createLinearGradient(-w, yy, w, yy);
+      grad.addColorStop(0, shadeHex(pal.base2, -0.12));
+      grad.addColorStop(0.45, i % 2 === 0 ? pal.base1 : shadeHex(pal.base1, -0.12));
+      grad.addColorStop(1, shadeHex(pal.base2, -0.25));
+      ctx.fillStyle = grad;
+      ctx.beginPath(); ctx.ellipse(0, yy, w, 8.4, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = hexA(pal.dark, 0.55); ctx.lineWidth = 1.5; ctx.stroke();
+      // golden banding accent (especially the Golden-ringed Dragonfly)
+      if (i % 2 === 1) {
+        ctx.strokeStyle = hexA(pal.accent, 0.8); ctx.lineWidth = 2.4;
+        ctx.beginPath(); ctx.ellipse(0, yy, w * 0.74, 2.2, 0, 0, Math.PI * 2); ctx.stroke();
+      }
+    }
+    // tail cerci
+    ctx.strokeStyle = shadeHex(pal.base2, -0.1); ctx.lineWidth = 4.6;
+    for (const side of [-1, 1]) {
+      ctx.beginPath(); ctx.moveTo(side * 4, 93); ctx.lineTo(side * 9, 107); ctx.stroke();
+    }
+
+    // thorax
+    const thoraxGrad = ctx.createRadialGradient(-7, -16, 2, 0, -8, 30);
+    thoraxGrad.addColorStop(0, shadeHex(pal.base1, 0.25));
+    thoraxGrad.addColorStop(0.65, pal.base1);
+    thoraxGrad.addColorStop(1, shadeHex(pal.base2, -0.05));
+    ctx.fillStyle = thoraxGrad;
+    ctx.beginPath(); ctx.ellipse(0, -8, 21, 27, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = hexA(pal.dark, 0.65); ctx.lineWidth = 2.4; ctx.stroke();
+    // stripe detail
+    ctx.strokeStyle = hexA(pal.accent, 0.72); ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(-9, -26); ctx.quadraticCurveTo(0, -14, 9, -26); ctx.stroke();
+
+    // head + huge compound eyes
+    ctx.fillStyle = shadeHex(pal.base2, -0.18);
+    ctx.beginPath(); ctx.ellipse(0, -42, 23, 17, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = hexA(pal.dark, 0.7); ctx.lineWidth = 2.2; ctx.stroke();
+    for (const side of [-1, 1]) {
+      const eg = ctx.createRadialGradient(side * 13 - 4, -48, 1, side * 13, -43, 14);
+      eg.addColorStop(0, shadeHex(pal.light, 0.2));
+      eg.addColorStop(0.45, pal.base1);
+      eg.addColorStop(1, shadeHex(pal.base2, -0.22));
+      ctx.fillStyle = eg;
+      ctx.beginPath(); ctx.ellipse(side * 14, -43, 12.5, 14.5, side * 0.15, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = hexA(pal.dark, 0.72); ctx.lineWidth = 2; ctx.stroke();
+      ctx.fillStyle = 'rgba(255,255,255,.72)';
+      ctx.beginPath(); ctx.ellipse(side * 14 - 3, -48, 3.4, 2.5, -0.5, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = hexA(pal.dark, 0.8);
+      ctx.beginPath(); ctx.arc(side * 14 + 1, -43, 3.2, 0, Math.PI * 2); ctx.fill();
+    }
+    // tiny antennae
+    ctx.strokeStyle = hexA(pal.dark, 0.8); ctx.lineWidth = 2.2; ctx.lineCap = 'round';
+    for (const side of [-1, 1]) {
+      ctx.beginPath(); ctx.moveTo(side * 5, -56); ctx.quadraticCurveTo(side * 10, -68, side * 17, -72); ctx.stroke();
+    }
+  } else {
+    // catchable bee — top view, fuzzy thorax, banded abdomen and glassy wings
+    const open = 0.62 + 0.38 * flap;
+    const hum = Math.sin(time * 9 + 0.6) * 1.4;
+    ctx.fillStyle = 'rgba(20,28,20,.15)';
+    ctx.beginPath(); ctx.ellipse(0, 30, 66 * open, 24, 0, 0, Math.PI * 2); ctx.fill();
+
+    // glassy wings (drawn behind the body)
+    const drawBeeWing = (side, angle, len, width) => {
+      ctx.save();
+      ctx.translate(side * 10, -16 + hum);
+      ctx.scale(side * open, 1);
+      ctx.rotate(angle);
+      const wg = ctx.createLinearGradient(6, 0, len, 0);
+      wg.addColorStop(0, hexA(pal.light, 0.7));
+      wg.addColorStop(0.5, hexA(pal.accent, 0.38));
+      wg.addColorStop(1, hexA(pal.light, 0.14));
+      ctx.fillStyle = wg;
+      ctx.strokeStyle = hexA(pal.dark, 0.45);
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(4, 0);
+      ctx.bezierCurveTo(len * 0.38, -width * 1.15, len * 0.9, -width * 0.9, len, -width * 0.08);
+      ctx.bezierCurveTo(len * 0.82, width * 0.52, len * 0.38, width * 0.42, 4, 3);
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+      // delicate veins
+      ctx.strokeStyle = hexA(pal.dark, 0.26); ctx.lineWidth = 1.1;
+      ctx.beginPath(); ctx.moveTo(8, 0); ctx.lineTo(len * 0.88, -width * 0.08); ctx.stroke();
+      for (let k = 1; k <= 3; k += 1) {
+        const u = k / 4;
+        ctx.beginPath(); ctx.moveTo(8 + u * len * 0.46, 0);
+        ctx.quadraticCurveTo(12 + u * len * 0.8, -width * 0.3, 14 + u * len * 0.88, -width * 0.48); ctx.stroke();
+      }
+      ctx.restore();
+    };
+    // hind pair slightly shorter, then fore pair
+    drawBeeWing(-1, 0.46, 70, 20); drawBeeWing(1, 0.46, 70, 20);
+    drawBeeWing(-1, -0.12, 86, 24); drawBeeWing(1, -0.12, 86, 24);
+
+    // legs
+    ctx.strokeStyle = hexA(pal.dark, 0.8); ctx.lineWidth = 3.2; ctx.lineCap = 'round';
+    for (const side of [-1, 1]) {
+      for (let k = 0; k < 3; k += 1) {
+        const ly = -28 + k * 16;
+        ctx.beginPath(); ctx.moveTo(side * 14, ly);
+        ctx.quadraticCurveTo(side * 30, ly + 2, side * (34 + k * 2), ly + 8 + k * 3); ctx.stroke();
+      }
+    }
+
+    // striped abdomen (teardrop pointing down)
+    ctx.save();
+    ctx.beginPath();
+    ctx.ellipse(0, 26, 36, 48, 0, 0, Math.PI * 2);
+    ctx.clip();
+    ctx.fillStyle = shadeHex(pal.base2, 0.02);
+    ctx.fillRect(-40, -24, 80, 102);
+    // alternating fuzzy bands
+    const bandCols = [pal.base1, pal.accent, pal.base1, pal.spot];
+    for (let i = 0; i < 5; i += 1) {
+      const yy = -8 + i * 18;
+      ctx.fillStyle = hexA(bandCols[i % bandCols.length], i % 2 === 0 ? 0.96 : 0.7);
+      ctx.beginPath();
+      ctx.ellipse(0, yy, 40, 7.4, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // soft shading over the abdomen
+    const abGrad = ctx.createLinearGradient(-36, 0, 36, 0);
+    abGrad.addColorStop(0, 'rgba(255,255,255,.22)');
+    abGrad.addColorStop(0.36, 'rgba(255,255,255,0)');
+    abGrad.addColorStop(0.7, 'rgba(0,0,0,.05)');
+    abGrad.addColorStop(1, 'rgba(0,0,0,.34)');
+    ctx.fillStyle = abGrad;
+    ctx.fillRect(-40, -24, 80, 104);
+    // tail tip
+    ctx.fillStyle = shadeHex(pal.base2, -0.1);
+    ctx.beginPath(); ctx.ellipse(0, 66, 15, 12, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+    ctx.strokeStyle = hexA(pal.dark, 0.62); ctx.lineWidth = 2.6;
+    ctx.beginPath(); ctx.ellipse(0, 26, 36, 48, 0, 0, Math.PI * 2); ctx.stroke();
+    // shine on the abdomen
+    ctx.strokeStyle = hexA(pal.light, 0.42); ctx.lineWidth = 2.6;
+    ctx.beginPath(); ctx.ellipse(-9, 24, 19, 31, 0.1, Math.PI * 0.72, Math.PI * 1.42); ctx.stroke();
+
+    // fuzzy thorax
+    const thGrad = ctx.createRadialGradient(-10, -30, 3, 0, -22, 42);
+    thGrad.addColorStop(0, shadeHex(pal.light, 0.12));
+    thGrad.addColorStop(0.4, pal.base1);
+    thGrad.addColorStop(0.82, shadeHex(pal.base1, -0.14));
+    thGrad.addColorStop(1, shadeHex(pal.base2, -0.02));
+    ctx.fillStyle = thGrad;
+    ctx.beginPath(); ctx.ellipse(0, -20 + hum * 0.3, 38, 34, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = hexA(pal.dark, 0.55); ctx.lineWidth = 2.6; ctx.stroke();
+    // fluffy fur flicks
+    ctx.strokeStyle = hexA(pal.light, 0.46); ctx.lineWidth = 2.6; ctx.lineCap = 'round';
+    for (let i = 0; i < 18; i += 1) {
+      const a = (i / 18) * Math.PI * 2 + 0.2;
+      const r0 = 28 + (i % 2) * 2, r1 = r0 + 7 + (i % 3) * 2;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a) * r0, -20 + hum * 0.3 + Math.sin(a) * r0 * 0.86);
+      ctx.lineTo(Math.cos(a + 0.16) * r1, -20 + hum * 0.3 + Math.sin(a + 0.16) * r1 * 0.86);
+      ctx.stroke();
+    }
+    // thorax patch / stripe
+    ctx.fillStyle = hexA(pal.accent, 0.6);
+    ctx.beginPath(); ctx.ellipse(0, -10 + hum * 0.3, 22, 11, 0, 0, Math.PI * 2); ctx.fill();
+
+    // head
+    ctx.fillStyle = shadeHex(pal.base2, 0.04);
+    ctx.beginPath(); ctx.ellipse(0, -52 + hum * 0.5, 25, 20, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = hexA(pal.dark, 0.7); ctx.lineWidth = 2.4; ctx.stroke();
+    // big side eyes
+    for (const side of [-1, 1]) {
+      const eg = ctx.createRadialGradient(side * 15 - 3, -56 + hum * 0.5, 1, side * 15, -52 + hum * 0.5, 13);
+      eg.addColorStop(0, shadeHex(pal.light, 0.15));
+      eg.addColorStop(0.5, shadeHex(pal.base1, 0.16));
+      eg.addColorStop(1, shadeHex(pal.dark, -0.02));
+      ctx.fillStyle = eg;
+      ctx.beginPath(); ctx.ellipse(side * 17, -53 + hum * 0.5, 10.5, 12.5, side * 0.2, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = hexA(pal.dark, 0.72); ctx.lineWidth = 2; ctx.stroke();
+      ctx.fillStyle = 'rgba(255,255,255,.78)';
+      ctx.beginPath(); ctx.ellipse(side * 17 - 3, -57 + hum * 0.5, 3, 2.2, -0.5, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = hexA(pal.dark, 0.85);
+      ctx.beginPath(); ctx.arc(side * 17 + 1, -52 + hum * 0.5, 2.8, 0, Math.PI * 2); ctx.fill();
+    }
+    // antennae with little elbowed tips
+    ctx.strokeStyle = hexA(pal.dark, 0.85); ctx.lineWidth = 2.6; ctx.lineCap = 'round';
+    for (const side of [-1, 1]) {
+      const sway = Math.sin(time * 3 + side * 0.8) * 3;
+      ctx.beginPath();
+      ctx.moveTo(side * 7, -66 + hum * 0.5);
+      ctx.quadraticCurveTo(side * 15, -84, side * 27 + sway, -88 + hum * 0.4);
+      ctx.stroke();
+      ctx.fillStyle = pal.accent;
+      ctx.beginPath(); ctx.arc(side * 28 + sway, -89 + hum * 0.4, 3.6, 0, Math.PI * 2); ctx.fill();
+    }
+    // little mandibles (larger for giant bees)
+    const mand = species.id === 'wallaces-giant-bee' ? 1.85 : 1;
+    ctx.strokeStyle = species.id === 'wallaces-giant-bee' ? pal.accent : hexA(pal.dark, 0.9);
+    ctx.lineWidth = 3.2 * mand; ctx.lineCap = 'round';
+    for (const side of [-1, 1]) {
+      ctx.beginPath();
+      ctx.moveTo(side * 7, -40 + hum * 0.5);
+      ctx.quadraticCurveTo(side * 15 * mand, -32, side * 9 * mand, -24);
+      ctx.stroke();
+    }
+    // tiny smile
+    ctx.strokeStyle = hexA(pal.light, 0.72); ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(0, -45 + hum * 0.5, 6.5, 0.16 * Math.PI, 0.84 * Math.PI); ctx.stroke();
+  }
+
+  // sparkles
+  const sparkleCount = opts.sparkles ?? (rarity.sparkle > 0 ? rarity.sparkle * 4 : 0);
+  if (sparkleCount > 0) {
+    const layout = sparkleLayout(seed || 7);
+    for (let i = 0; i < Math.min(sparkleCount, layout.length); i += 1) {
+      const spk = layout[i];
+      const tw = 0.5 + 0.5 * Math.sin(time * spk.speed + spk.phase);
+      const rr = 88 + (i % 3) * 12;
+      const a = spk.ang + time * 0.2;
+      drawSparkle(ctx, Math.cos(a) * rr, Math.sin(a) * rr * 0.74, 6.2 * spk.size * (0.6 + tw * 0.6), i % 3 === 0 ? '#ffffff' : rarity.border, 0.2 + tw * 0.75, spk.rot);
+    }
+  }
+
+  ctx.restore();
+}
+
 export function drawButterfly(ctx, cx, cy, size, speciesOrBf, opts = {}) {
   const species = resolveSpecies(speciesOrBf);
+  if (species.kind === 'snail' || species.kind === 'dragonfly' || species.kind === 'bee') {
+    const seed = opts.seed ?? (typeof speciesOrBf === 'object' ? speciesOrBf.seed : undefined) ?? 1;
+    drawSpecialCritter(ctx, cx, cy, size, species, { ...opts, seed });
+    return;
+  }
   const seed = opts.seed ?? (typeof speciesOrBf === 'object' ? speciesOrBf.seed : undefined) ?? 1;
   const wing = getWingCanvas(species.id, seed);
   const art = species.art;

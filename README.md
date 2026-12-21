@@ -6,7 +6,7 @@
 
 A cozy 3D critter-collecting game built with **Three.js** and vanilla JavaScript.
 
-Glide over a sun-dappled meadow, track down **25 real-life species** (15 butterflies and 10 moths), pick up wiggly caterpillars and raise them through chrysalis/cocoon stages, spot hidden chrysalises tucked under trees and flowers, and say hello to snail, bee and dragonfly neighbours. Fill your **100-critter collection**, release extras to make room, feed your favourites (including **Golden Nectar** gifted by honeybees for bonus XP), set one out beside you — send your dock of five into gleeful side-by-side duels — and unlock **endless higher-level dimensions** as your critters grow. Wild butterflies, moths, caterpillars and hidden pupae keep regenerating, so the meadow never runs empty.
+Glide over a sun-dappled meadow, track down **40 real-life species** — 15 butterflies, 10 moths, plus 15 rare catchable bees, snails and dragonflies — pick up wiggly caterpillars and raise them through chrysalis/cocoon stages, spot hidden chrysalises tucked under trees and flowers, and say hello to snail, bee and dragonfly neighbours. Fill your **100-critter collection**, release extras to make room, feed your favourites (including **Golden Nectar** gifted by honeybees for bonus XP), set one out beside you — send your dock of five into gleeful side-by-side duels — and unlock **endless higher-level dimensions** as your critters grow. Wild butterflies, moths, specials, caterpillars and hidden pupae keep regenerating, so the meadow never runs empty.
 
 ## Run it
 
@@ -29,7 +29,7 @@ No external assets or network calls are needed at runtime: fonts are bundled, th
 The 3D critters are original low-poly models built with **Blender 5.3** by `tools/blender/build_critters.py`:
 
 - **Butterflies & moths** — sculpted thorax/abdomen/head, compound eyes, curled proboscis, six jointed legs, clubbed antennae (butterflies) or feathery bipectinate antennae (moths), soft fur collars, and gently cambered 3D wing grids. Our 25 species wing paintings are UV-mapped onto the curved wings, and bodies are tinted per species from palette-region tags.
-- **Meadow friends** — garden snail with a ridged parametric spiral shell and eye stalks, honeybee with fuzzy thorax, golden-banded abdomen, jointed legs and pollen baskets, plus two dragonfly colour variants with segmented abdomens and large compound eyes. Bee and dragonfly wings are Blender wing blades mapped with runtime-painted translucent venation textures.
+- **Meadow friends & specials** — garden snail with a ridged parametric spiral shell and eye stalks, honeybee with fuzzy thorax, golden-banded abdomen, jointed legs and pollen baskets, plus two dragonfly colour variants with segmented abdomens and large compound eyes. Bee and dragonfly wings are Blender wing blades mapped with runtime-painted translucent venation textures. The 15 catchable special bees, snails and dragonflies re-use these sculpted meshes with species-tinted materials and a rarity aura.
 - **Preview scene** — `tools/blender/flutterfield_critters.blend` opens in Blender with every generated mesh arranged and vertex-coloured.
 
 To regenerate after editing the Blender script:
@@ -60,7 +60,7 @@ Every dimension has its own generated colour palette (sky, clouds, fog, lights, 
 | Orbit / tilt the camera | click + drag (or right-drag) |
 | Zoom in / out | mouse wheel |
 | Jump the camera to a spot | click the **Meadow Map** |
-| Approach a butterfly/moth, or pick up a caterpillar | get close, then press `E`, click it, or click the prompt |
+| Approach a butterfly/moth/special bee, snail or dragonfly, or pick up a caterpillar | get close, then press `E`, click it, or click the prompt |
 | Investigate a hidden chrysalis / cocoon, or greet a meadow friend | get close, then press `E` or click the prompt |
 | Release an adult to free a collection slot | **Release** on its Aviary card or dock popover (click twice to confirm) |
 | Open a docked critter | click its slot in the bottom dock |
@@ -69,15 +69,15 @@ Every dimension has its own generated colour palette (sky, clouds, fog, lights, 
 
 ### The loop
 
-1. **Explore** — 22 wild butterflies and moths flutter, hover and perch around the meadow, and 5 wild caterpillars inch around flower drifts. Rarer species live further out; the minimap shows adults as rarity-coloured dots and caterpillars as lime inchworms. Removed wildlife wanders back in over time to keep the meadow stocked — fresh arrivals scale in away from you and never pop in behind a modal or duel.
+1. **Explore** — 22 wild butterflies and moths flutter, hover and perch around the meadow, 15 special bees, snails and dragonflies shimmer in flower drifts, grass and pond edges, and 5 wild caterpillars inch around flower drifts. Rarer species and specials live further out; the minimap shows adults as rarity-coloured dots, specials as diamond gems and caterpillars as lime inchworms. Removed wildlife and caught/escaped specials wander back in over time to keep the meadow stocked — fresh arrivals scale in away from you and never pop in behind a modal or duel.
 2. **Hidden pupae** — three wild chrysalises or cocoons hide at a time under leafy nooks, flower drifts or trees, marked by a soft golden glint. Press `E` to investigate: the already-pupated find goes straight to the Nursery and opens in **15–25 seconds**. Removed pupae respawn elsewhere after a short delay, and the prompt calls moths' finds cocoons.
-3. **Meadow friends** — three garden snails, four honeybees and two dragonflies are friendly, non-collectible locals (no minimap markers or storage). Greet them with `E` for a tiny gift and a happy wiggle: snails share **+1 leaf** (40 s cooldown), honeybees share **+1 Golden Nectar ✨** (35 s), and dragonflies bring **+1 nectar & +1 leaf** (30 s).
+3. **Meadow friends & specials** — three garden snails, four honeybees and two dragonflies are friendly, non-collectable locals (no minimap markers or storage). Greet them with `E` for a tiny gift and a happy wiggle: snails share **+1 leaf** (40 s cooldown), honeybees share **+1 Golden Nectar ✨** (35 s), and dragonflies bring **+1 nectar & +1 leaf** (30 s). The 15 **special** species (5 bees, 5 snails, 5 dragonflies, one per rarity) are catchable instead: approach them to open a wild encounter, catch them into your dock, or send them out as companions. They have no caterpillars — catch them in the wild and they respawn after a cooldown.
 4. **Catch & release** — each species/rarity has a base catch chance. A failed swing lets it flutter away, and a replacement wanders in later. Your adult collection (dock + Aviary) is capped at **100**; at 100/100 catches and duels pause on a friendly "Aviary full" notice (the wild critter stays put and calmed). **Release** unwanted adults from an Aviary card or dock popover to free a slot.
 5. **Send out & duel** — instead of catching, choose **Send Out** and pick a docked critter. Duels are a 2D side-by-side theatre with four moves, stat stages, critical hits, healing, commentary and a results card. Dueling costs 15 energy; winning earns nectar, XP and calms the wild critter, adding up to **+34%** to its catch chance. Rarer species have bigger stat multipliers (Common ×1.00 → Legendary ×2.15) and rare+ critters sparkle in both 3D and 2D.
 6. **Feed your dock** — nectar (5 per feed) restores 30 energy, grants 16 XP and +5 bond; feeding can trigger a level-up. Critters under 15 energy can't duel until fed. **Golden Nectar ✨** is a special nectar gifted by honeybees: feeding a drop to any critter grants **+60 XP** and **+2 bond** — it needs no regular nectar, works even at full energy, and is blocked at the dimension's level cap.
 7. **Caterpillar nursery** — press `E` near a caterpillar to pick it up and store it in the **Nursery**. Feed it leaves (2 leaves per meal, **3 meals** to pupate). Butterflies form a jade chrysalis; moths spin a silk cocoon. About **45 seconds** later it opens on its own into an adult of that species at a **random level** for its rarity, joining your dock (or aviary if the dock is full). Found hidden pupae arrive already pupated and are tagged **Found hidden**. At 100/100 a ready pupa waits safely ("Make room") and hatches as soon as you release someone. Leaves regrow by 1 every **8 seconds** up to 36, even while you're away. Every species has its own caterpillar recipe and host-plant note in the Field Guide.
 8. **Dock of five & Aviary** — caught/raised adults fill empty dock slots, then overflow to the Aviary. Swap them freely, feed them, **Release** them, or **Set Out** one as a 3D companion that flutters beside you (releasing a companion clears it).
-9. **Field Guide** — tracks seen/caught counts across all 25 species; discovering a species via its caterpillar or hidden pupa reveals its adult card too.
+9. **Field Guide** — tracks seen/caught counts across all 40 species; discovering a species via its caterpillar, hidden pupa or wild special encounter reveals its adult card too.
 10. **Endless dimensions** — feed, duel and raise critters to level up. Hitting Lv. 20 unlocks Dimension 2, Lv. 40 in Dimension 2 unlocks Dimension 3, and every subsequent dimension adds another +20. Each dimension recolours the whole meadow and raises wild critter levels by +20; travel any time from the HUD **Dimension** button.
 
 Progress (collection, dock, companion, nursery, leaves, nectar, Golden Nectar, field guide, current and unlocked dimensions, stats including released/hidden finds/friends greeted, sound, graphics mode) is saved automatically in `localStorage` under your keeper name. Reset from **? → Reset meadow progress** (click twice to confirm) erases only that keeper's save, so the next visit with that name starts fresh and can pick a new starter butterfly.
@@ -91,6 +91,16 @@ Progress (collection, dock, companion, nursery, leaves, nectar, Golden Nectar, f
 | Rare ✦ | ×1.42 | Monarch, Eastern Tiger Swallowtail, Blue Morpho | Luna Moth, Death's-head Hawkmoth |
 | Epic ✦ | ×1.72 | Purple Emperor, Peacock Butterfly, Rajah Brooke's Birdwing | Madagascan Sunset Moth, Comet Moth |
 | Legendary ✦ | ×2.15 | Kaiser-i-Hind, Queen Alexandra's Birdwing | Atlas Moth, White Witch Moth |
+
+### Catchable specials (wild only — no caterpillars)
+
+| Rarity | Bees | Snails | Dragonflies |
+| --- | --- | --- | --- |
+| Common | Buff-tailed Bumblebee | Amber Snail | Scarlet Darter |
+| Uncommon | Blue-banded Bee | Grove Snail | Blue Dasher |
+| Rare ✦ | Violet Carpenter Bee | Violet Globe Snail | Green Darner |
+| Epic ✦ | Neon Cuckoo Bee | Opalescent Tree Snail | Roseate Skimmer |
+| Legendary ✦ | Wallace's Giant Bee | Golden Emperor Snail | Golden-ringed Dragonfly |
 
 ## Performance
 
