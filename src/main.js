@@ -39,18 +39,21 @@ const FRIEND_META = {
 const STAT_MAX = { hp: 680, atk: 420, def: 340, spd: 360 };
 const FEED_BOND_DISPLAY = FEED_BOND;
 const GUIDE_HINTS = {
-  common: 'Likely fluttering near the meadow entrance.',
+  common: 'Likely near the meadow entrance.',
   uncommon: 'Try the middle distance, among the flower drifts.',
-  rare: 'Rarer wings keep to the farther flowers.',
+  rare: 'Rare finds keep to the farther flowers and pond banks.',
   epic: 'Search the far corners of the meadow for a flash of colour.',
   legendary: 'Legends gather far out — near the old pond and beyond.',
 };
+const CATERPILLAR_SPECIES = SPECIES.filter((s) => s.kind === 'butterfly' || s.kind === 'moth');
+const SPECIAL_CATCHABLES = [...SPECIES_BY_KIND.bee, ...SPECIES_BY_KIND.snail, ...SPECIES_BY_KIND.dragonfly];
 
 let world = null;
 let started = false;
 let activeModal = null;
 let activeBattle = null;
 let popoverId = null;
+let specialRespawnAt = new Map();
 // Wildlife regeneration uses timestamped top-up schedules driven by the ticker.
 let nextWildSpawnAt = Infinity;
 let nextCatSpawnAt = Infinity;
@@ -119,7 +122,9 @@ function init() {
 // Wild population (butterflies, moths & caterpillars)
 // ===========================================================================
 function speciesOfRarity(rarity) {
-  return SPECIES_BY_RARITY[rarity]?.length ? SPECIES_BY_RARITY[rarity] : SPECIES_BY_RARITY.common;
+  const list = SPECIES_BY_RARITY[rarity] || SPECIES_BY_RARITY.common;
+  const lep = list.filter((s) => s.kind === 'butterfly' || s.kind === 'moth');
+  return lep.length ? lep : SPECIES_BY_KIND.butterfly;
 }
 
 function spawnInitialWilds() {
@@ -168,7 +173,7 @@ function spawnInitialPupae() {
     [types[i], types[j]] = [types[j], types[i]];
   }
   // Guarantee at least one butterfly chrysalis and one moth cocoon are hiding.
-  const plans = [pick(SPECIES_BY_KIND.butterfly).id, pick(SPECIES_BY_KIND.moth).id, pick(SPECIES).id];
+  const plans = [pick(SPECIES_BY_KIND.butterfly).id, pick(SPECIES_BY_KIND.moth).id, pick(CATERPILLAR_SPECIES).id];
   plans.forEach((sid, i) => {
     for (let k = 0; k < 3; k += 1) {
       const type = types[(i + k) % types.length];
@@ -186,6 +191,33 @@ function noteCaterpillarRemoved() {
 }
 function notePupaRemoved() {
   nextPupaSpawnAt = Math.min(nextPupaSpawnAt, performance.now() + 9000 + Math.random() * 9000);
+}
+function removeTargetWild(wild) {
+  if (!wild) return null;
+  const id = typeof wild === 'string' ? wild : wild.id;
+  if (world.wilds.has(id)) {
+    world.removeWild(id);
+    noteWildRemoved();
+    return 'wild';
+  }
+  const f = world.friends.get(id);
+  if (f?.special) {
+    const speciesId = f.speciesId;
+    world.removeFriend(id);
+    const sp = SPECIES_BY_ID[speciesId];
+    const rank = sp ? RARITIES[sp.rarity].rank : 0;
+    const min = 14000 + rank * 5000;
+    const max = 24000 + rank * 7000;
+    specialRespawnAt.set(speciesId, performance.now() + min + Math.random() * (max - min));
+    return 'special';
+  }
+  return null;
+}
+function escapeFlavor(sp) {
+  if (sp.kind === 'snail') return 'tucked into its shell and slipped off into the damp grass';
+  if (sp.kind === 'bee') return 'buzzed off over the flower drift in a blur of tiny wings';
+  if (sp.kind === 'dragonfly') return 'darted off across the pond in a blur of glassy wings';
+  return 'fluttered off into the flowers';
 }
 
 /**
@@ -220,6 +252,18 @@ function manageWildlife(now = performance.now()) {
       nextPupaSpawnAt = now + 12000 + Math.random() * 12000;
     }
   }
+  // Catchable special bees, snails & dragonflies wander back in after a cool-down.
+  for (const sp of SPECIAL_CATCHABLES) {
+    if (world.hasSpecialFriend(sp.id)) { specialRespawnAt.delete(sp.id); continue; }
+    const due = specialRespawnAt.get(sp.id);
+    if (!Number.isFinite(due)) {
+      specialRespawnAt.set(sp.id, now + 7000 + Math.random() * 5000);
+    } else if (now >= due) {
+      const agent = world.spawnSpecialFriend(sp.id, { awayFrom: { ...away, minDist: 7 } });
+      if (agent) specialRespawnAt.delete(sp.id);
+      else specialRespawnAt.set(sp.id, now + 5000);
+    }
+  }
 }
 
 function uiLoop(now) {
@@ -239,6 +283,8 @@ function resetWildPopulation() {
   for (const id of [...world.wilds.keys()]) world.removeWild(id);
   for (const id of [...world.caterpillars.keys()]) world.removeCaterpillar(id);
   for (const id of [...world.hiddenPupae.keys()]) world.removeHiddenPupa(id);
+  specialRespawnAt = new Map();
+  world.resetSpecialFriends();
   spawnInitialWilds();
   spawnInitialCaterpillars();
   spawnInitialPupae();
@@ -295,7 +341,7 @@ function renderDock() {
   const dock = getDock();
   els.dockCount.textContent = `${dock.length} / ${DOCK_MAX}`;
   els.dockSub.textContent = dock.length === 0
-    ? 'Catch a butterfly or moth to fill your dock of five.'
+    ? 'Catch a wild butterfly, moth, bee, snail or dragonfly to fill your dock of five.'
     : dock.length >= DOCK_MAX
       ? 'Dock full — new adults settle into your aviary.'
       : 'Tap a critter to feed it or set it out.';
@@ -385,7 +431,15 @@ function renderPopover() {
   const noNectar = state.nectar < FEED_COST;
   const feedDisabled = full || noNectar;
   const feedLabel = full ? 'Full of nectar' : `🍯 Feed Nectar <span style="opacity:.65">· ${FEED_COST}</span>`;
-  const feedTitle = full ? 'Already full of energy' : noNectar ? 'Not enough nectar — win a duel or catch a butterfly first' : 'Restores 30 energy, +16 XP and +5 bond';
+  const feedTitle = full ? 'Already full of energy' : noNectar ? 'Not enough nectar — win a duel or catch a wild critter first' : 'Restores 30 energy, +16 XP and +5 bond';
+  const setOutIcon = sp.kind === 'snail' ? '🐌' : sp.kind === 'dragonfly' ? '🪰' : sp.kind === 'bee' ? '🐝' : '🦋';
+  const besideLine = sp.kind === 'snail'
+    ? 'Crawling beside you in the meadow — and first in line for duels.'
+    : sp.kind === 'dragonfly'
+      ? 'Zooming beside you in the meadow — and first in line for duels.'
+      : sp.kind === 'bee'
+        ? 'Buzzing beside you in the meadow — and first in line for duels.'
+        : 'Fluttering beside you in the meadow — and first in line for duels.';
   els.popover.className = `bf-popover rarity-${bf.rarity}`;
   els.popover.innerHTML = `
     <button class="pop-close" type="button" aria-label="Close" data-pop-close>×</button>
@@ -410,11 +464,11 @@ function renderPopover() {
     </div>
     <div class="pop-actions">
       <button class="btn btn-gold btn-feed" type="button" data-pop-action="feed" ${feedDisabled ? 'disabled' : ''} title="${feedTitle}">${feedLabel}</button>
-      <button class="btn btn-primary" type="button" data-pop-action="companion">${isOut ? '🏡 Call Back' : '🦋 Set Out'}</button>
+      <button class="btn btn-primary" type="button" data-pop-action="companion">${isOut ? '🏡 Call Back' : `${setOutIcon} Set Out`}</button>
       <button class="btn btn-ghost" type="button" data-pop-action="dock">To Aviary</button>
       <button class="btn btn-release pop-release" type="button" data-pop-action="release" title="Set ${sp.name} free to make room in the 100-critter collection">🕊️ Release</button>
     </div>
-    <p class="pop-note">${isOut ? 'Fluttering beside you in the meadow — and first in line for duels.' : `Dueling costs ${BATTLE_ENERGY} energy. Feed with nectar to restore ${FEED_ENERGY} energy, +${FEED_XP} XP and +${FEED_BOND} bond.`} Collection ${state.collection.length}/${COLLECTION_MAX}.</p>`;
+    <p class="pop-note">${isOut ? besideLine : `Dueling costs ${BATTLE_ENERGY} energy. Feed with nectar to restore ${FEED_ENERGY} energy, +${FEED_XP} XP and +${FEED_BOND} bond.`} Collection ${state.collection.length}/${COLLECTION_MAX}.</p>`;
   const c = $('#pop-canvas', els.popover);
   if (c) renderPortrait(c, bf, { fill: 0.92, offsetY: -2, sparkles: rarity.sparkle > 0 ? rarity.sparkle * 4 : 0, time: 1.15 });
 }
@@ -440,14 +494,15 @@ function handlePopAction(action, id, btn = null) {
     if (res.ok) {
       closePopover(true);
       sfx.release();
-      showToast(`${sp.name} fluttered back into the meadow. Collection ${state.collection.length}/${COLLECTION_MAX}.`, '', '🕊️');
+      const backLine = sp.kind === 'snail' ? 'crawled back into the meadow' : sp.kind === 'dragonfly' ? 'darted back into the meadow' : sp.kind === 'bee' ? 'buzzed back into the meadow' : 'fluttered back into the meadow';
+      showToast(`${sp.name} ${backLine}. Collection ${state.collection.length}/${COLLECTION_MAX}.`, '', '🕊️');
     }
     return;
   }
   if (action === 'feed') {
     const res = feedButterfly(id);
     if (!res.ok) {
-      if (res.reason === 'nectar') showToast('Not enough nectar! Win a duel or catch a butterfly to earn more.', 'warn', '🍯');
+      if (res.reason === 'nectar') showToast('Not enough nectar! Win a duel or catch a wild critter to earn more.', 'warn', '🍯');
       else if (res.reason === 'full') showToast(`${sp.name} is already full of nectar.`, '', '😌');
       return;
     }
@@ -463,7 +518,11 @@ function handlePopAction(action, id, btn = null) {
   }
   if (action === 'companion') {
     const result = toggleCompanion(id);
-    if (result) { sfx.setOut(); showToast(`${sp.name} flutters out beside you!`, 'good', '🦋'); }
+    if (result) {
+      sfx.setOut();
+      const outLine = sp.kind === 'snail' ? 'crawls out beside you!' : sp.kind === 'dragonfly' ? 'zips out beside you!' : sp.kind === 'bee' ? 'buzzes out beside you!' : 'flutters out beside you!';
+      showToast(`${sp.name} ${outLine}`, 'good', sp.art.icon);
+    }
     else { sfx.recall(); showToast(`${sp.name} settled back into the dock.`, '', '🏡'); }
     return;
   }
@@ -484,6 +543,23 @@ function renderApproachPrompt(info) {
   const el = els.prompt;
   if (!info || !started || activeModal || activeBattle) {
     el.hidden = true; el.innerHTML = '';
+    return;
+  }
+  if (info.kind === 'friend' && info.special) {
+    const sp = SPECIES_BY_ID[info.speciesId];
+    const rarity = RARITIES[info.rarity];
+    if (!sp || !rarity) { el.hidden = true; return; }
+    el.innerHTML = `<button class="approach-btn rarity-${info.rarity}" type="button" aria-label="Approach special ${sp.name}">
+      <span class="prompt-emoji">${sp.art.icon}</span>
+      <span class="prompt-name">${sp.name}</span>
+      <span class="prompt-sub">${KIND_LABEL[sp.kind]} · ${rarity.name} · Lv. ${info.level}</span>
+      <span class="prompt-key">E</span>
+      <span class="prompt-go">Approach</span>
+    </button>`;
+    el.hidden = false;
+    el.querySelector('button').addEventListener('click', () => {
+      if (started && !activeModal && !activeBattle) openEncounter(info.id);
+    });
     return;
   }
   if (info.kind === 'friend') {
@@ -678,6 +754,7 @@ function greetFriend(friendId) {
   if (!started || activeModal || activeBattle) return;
   const f = world.friends.get(friendId);
   if (!f) return;
+  if (f.special) { openEncounter(friendId); return; }
   const meta = FRIEND_META[f.kind];
   sfx.unlock();
   closePopover(true);
@@ -731,17 +808,27 @@ function stopActiveLoop() {
 
 function currentEncounterWild() {
   if (!activeModal || activeModal.type !== 'encounter') return null;
-  return world.wilds.get(activeModal.wildId)?.wild ?? null;
+  const w = world.wilds.get(activeModal.wildId);
+  if (w) return w.wild;
+  const f = world.friends.get(activeModal.wildId);
+  return f?.special ? f.wild : null;
+}
+
+function encounterTargetWild(wildId) {
+  const w = world.wilds.get(wildId);
+  if (w) return w.wild;
+  const f = world.friends.get(wildId);
+  return f?.special ? f.wild : null;
 }
 
 function openEncounter(wildId) {
   if (!started || activeModal || activeBattle) return;
-  if (!world.wilds.has(wildId)) return;
+  const wild = encounterTargetWild(wildId);
+  if (!wild) return;
   closePopover(true);
   hidePrompt();
   world.setInputEnabled(false);
   world.pause();
-  const wild = world.wilds.get(wildId).wild;
   markSeen(wild.speciesId);
   sfx.open();
   activeModal = { type: 'encounter', wildId, loop: null, catching: false, sendoutOpen: false };
@@ -772,7 +859,7 @@ function renderEncounter() {
   if (m.sendoutOpen) {
     let listHTML;
     if (!dock.length) {
-      listHTML = `<div class="sendout-empty">Your dock is empty! Catch a butterfly, moth or raise one from a caterpillar first, then you can send it out to duel. Or catch this ${sp.name} right now — its catch chance is above.</div>`;
+      listHTML = `<div class="sendout-empty">Your dock is empty! Catch a wild critter or raise one from a caterpillar first, then you can send it out to duel. Or catch this ${sp.name} right now — its catch chance is above.</div>`;
     } else {
       listHTML = `<div class="sendout-list">${dock.map((bf) => {
         const bsp = getSpecies(bf), br = getRarity(bf);
@@ -797,7 +884,7 @@ function renderEncounter() {
   } else {
     panelHTML = `
       <div class="encounter-actions">
-        <button class="btn btn-gold btn-catch" id="enc-catch-btn" type="button" ${atCap ? 'disabled' : ''}><span>🦋 Catch</span><span class="btn-sub">${atCap ? `Collection full (${COLLECTION_MAX}/${COLLECTION_MAX})` : `${Math.round(chance * 100)}% chance`}</span></button>
+        <button class="btn btn-gold btn-catch" id="enc-catch-btn" type="button" ${atCap ? 'disabled' : ''}><span>${sp.art.icon} Catch</span><span class="btn-sub">${atCap ? `Collection full (${COLLECTION_MAX}/${COLLECTION_MAX})` : `${Math.round(chance * 100)}% chance`}</span></button>
         <button class="btn btn-secondary" id="enc-sendout-btn" type="button"><span>⚔️ Send Out</span><span class="btn-sub">duel with your dock</span></button>
         <button class="btn btn-ghost" id="enc-leave-btn" type="button">Leave</button>
       </div>`;
@@ -824,7 +911,7 @@ function renderEncounter() {
           <div class="fact-line"><span class="fact-star">✦</span><span>${sp.fact}</span></div>
           <div class="enc-stats">${statsHTML}</div>
           <div class="catch-box">
-            <span class="catch-ico">🦋</span>
+            <span class="catch-ico">${sp.art.icon}</span>
             <div class="catch-copy">
               <strong>Catch chance ${calmed ? '<span class="calmed-pill">✦ Calmed bonus</span>' : ''}</strong>
               <small>${atCap ? `Collection full (${state.collection.length}/${COLLECTION_MAX}) — release a critter from the Aviary to make room. You can still Send Out a fighter to duel it!` : (calmed ? `Calmed specimens are off guard: ${Math.round(baseChance * 100)}% → ${Math.round(chance * 100)}%.` : `Rarer ${KIND_LABEL[sp.kind].toLowerCase()} specimens are harder to catch. Win a duel to calm it and boost the odds.`)}</small>
@@ -898,7 +985,7 @@ function onCatchAttempt() {
   const catchBtn = $('#enc-catch-btn', els.modalRoot);
   if (catchBtn) {
     catchBtn.disabled = true;
-    catchBtn.innerHTML = '<span class="net-spin">🦋</span><span class="btn-sub">Swinging the net…</span>';
+    catchBtn.innerHTML = `<span class="net-spin">${getSpecies(wild).art.icon}</span><span class="btn-sub">Swinging the net…</span>`;
   }
   const swBtn = $('#enc-sendout-btn', els.modalRoot);
   const lvBtn = $('#enc-leave-btn', els.modalRoot);
@@ -929,13 +1016,11 @@ function finishCatchAttempt(wild) {
       return;
     }
     sfx.catchSuccess();
-    world.removeWild(wild.id);
-    noteWildRemoved();
+    removeTargetWild(wild);
     showCatchResult(wild, res, true);
   } else {
     sfx.catchFail();
-    world.removeWild(wild.id);
-    noteWildRemoved();
+    removeTargetWild(wild);
     showCatchResult(wild, null, false);
   }
 }
@@ -969,14 +1054,29 @@ function showCollectionFullNotice(wild) {
 function showCatchResult(wild, res, success) {
   activeModal = { type: 'result', wildId: wild.id, loop: null };
   const sp = getSpecies(wild), rarity = getRarity(wild);
+  const kindWord = KIND_LABEL[sp.kind].toLowerCase();
+  const caughtLine = sp.kind === 'snail'
+    ? 'A lovely find! It cozied into your dock, where you can feed it, set it out, or send it into a duel.'
+    : sp.kind === 'dragonfly'
+      ? 'A brilliant catch! It zipped straight into your dock, where you can feed it, set it out, or send it into a duel.'
+      : sp.kind === 'bee'
+        ? 'A sweet catch! It buzzed straight into your dock, where you can feed it, set it out, or send it into a duel.'
+        : 'A fine catch! It fluttered straight into your dock, where you can feed it, set it out, or send it into a duel.';
+  const escapedLine = sp.kind === 'snail'
+    ? `${sp.name} tucked into its shell and slipped off into the damp grass.`
+    : sp.kind === 'dragonfly'
+      ? `${sp.name} darted off across the pond in a blur of glassy wings.`
+      : sp.kind === 'bee'
+        ? `${sp.name} buzzed off over the flower drift in a blur of tiny wings.`
+        : `${sp.name} gave one indignant flick of its wings and fluttered off over the flowers.`;
   let html;
   if (success) {
     html = `
-      <div class="modal result-modal rarity-${wild.rarity}" role="dialog" aria-modal="true" aria-label="Butterfly caught">
-        <div class="result-badge">✦ ${res.inDock ? 'New dock' : 'New aviary'} ${KIND_LABEL[sp.kind].toLowerCase()}${res.isNewSpecies ? ' · New species!' : ''}</div>
+      <div class="modal result-modal rarity-${wild.rarity}" role="dialog" aria-modal="true" aria-label="${KIND_LABEL[sp.kind]} caught">
+        <div class="result-badge">✦ ${res.inDock ? 'New dock' : 'New aviary'} ${kindWord}${res.isNewSpecies ? ' · New species!' : ''}</div>
         <canvas class="result-portrait" id="result-portrait"></canvas>
         <h2>${sp.name} is yours!</h2>
-        <p>${res.inDock ? 'A fine catch! It fluttered straight into your dock, where you can feed it, set it out, or send it into a duel.' : 'Your dock of five is full, so this beauty settled into your aviary. Swap it into the dock any time from the Aviary.'}</p>
+        <p>${res.inDock ? caughtLine : 'Your dock of five is full, so this beauty settled into your aviary. Swap it into the dock any time from the Aviary.'}</p>
         <div class="result-chips">
           <span class="result-chip">${rarity.name}${rarity.sparkle > 0 ? ' ✦' : ''}</span>
           <span class="result-chip">Level<b>${res.butterfly.level}</b></span>
@@ -990,11 +1090,11 @@ function showCatchResult(wild, res, success) {
       </div>`;
   } else {
     html = `
-      <div class="modal result-modal" role="dialog" aria-modal="true" aria-label="Butterfly escaped">
+      <div class="modal result-modal" role="dialog" aria-modal="true" aria-label="${KIND_LABEL[sp.kind]} escaped">
         <div class="result-badge fail">So close</div>
         <canvas class="result-portrait" id="result-portrait"></canvas>
         <h2>It slipped the net!</h2>
-        <p>${sp.name} gave one indignant flick of its wings and fluttered off over the flowers. Rarer specimens wriggle free more often — try calming the next one in a duel first. Its catch chance was ${Math.round(catchChance(wild, wild.calmed) * 100)}%.</p>
+        <p>${escapedLine} Rarer specimens wriggle free more often — try calming the next one in a duel first. Its catch chance was ${Math.round(catchChance(wild, wild.calmed) * 100)}%.</p>
         <div class="result-actions">
           <button class="btn btn-primary" type="button" data-close-modal>Keep exploring</button>
         </div>
@@ -1026,6 +1126,7 @@ function startBattleFromEncounter(bfId) {
   const wild = currentEncounterWild();
   if (!bf || !wild) return;
   const sp = getSpecies(bf);
+  const wildSp = getSpecies(wild);
   if (bf.energy < BATTLE_ENERGY) {
     sfx.click();
     showToast(`${sp.name} is too tired to duel. Feed some nectar from your dock first.`, 'warn', '🍯');
@@ -1045,9 +1146,8 @@ function startBattleFromEncounter(bfId) {
     player: bf, wild,
     hooks: {
       onWildRemoved: (id, reason) => {
-        world.removeWild(id);
-        noteWildRemoved();
-        if (reason === 'fled') showToast(`${getSpecies(wild).name} fluttered off into the flowers.`, 'warn', '🍃');
+        removeTargetWild(wild);
+        if (reason === 'fled') showToast(`${wildSp.name} ${escapeFlavor(wildSp)}.`, 'warn', '🍃');
       },
       onExit: () => {
         activeBattle = null;
@@ -1169,7 +1269,7 @@ function buildGuideCard(sp) {
       </div>
     </div>
     <p class="guide-desc">${sp.desc}</p>
-    <p class="guide-desc guide-host">🐛 Caterpillar food: ${sp.host}</p>
+    <p class="guide-desc guide-host">${sp.hasCaterpillar ? `🐛 Caterpillar food: ${sp.host}` : `🏞️ Habitat: ${sp.host} · Catch wild in the meadow`}</p>
     <div class="guide-meta-row">
       <span class="guide-count">Base stats (Lv. ${RARITIES[sp.rarity].levels[0]}):</span>
       <span class="mini-stat">Vigor ${stats.hp}</span><span class="mini-stat">Attack ${stats.atk}</span><span class="mini-stat">Guard ${stats.def}</span><span class="mini-stat">Swift ${stats.spd}</span>
@@ -1266,7 +1366,7 @@ function renderAviary(preserveScroll = false) {
     bodyHTML = `<div class="empty-state">
       <span class="empty-emoji">🦋</span>
       <h3>Your aviary is waiting</h3>
-      <p>No butterflies or moths yet! Glide into the meadow, find a wild one, and press <kbd style="background:rgba(44,36,51,.08);color:#2c2433;border-color:rgba(44,36,51,.14)">E</kbd> (or click it) when you're close. Catch one and it will move straight into your dock.</p>
+      <p>No critters yet! Glide into the meadow, find a wild butterfly, moth, special bee, snail or dragonfly, and press <kbd style="background:rgba(44,36,51,.08);color:#2c2433;border-color:rgba(44,36,51,.14)">E</kbd> (or click it) when you're close. Catch one and it will move straight into your dock.</p>
       <button class="btn btn-primary" type="button" data-close-modal>Back to the meadow</button>
     </div>`;
   } else {
@@ -1281,7 +1381,7 @@ function renderAviary(preserveScroll = false) {
   const footLeft = isNursery
     ? `Leaves regrow every ${Math.round(LEAVES_REGEN_MS / 1000)}s · chrysalises &amp; cocoons hatch on their own.`
     : isGuide
-      ? 'Every species has a caterpillar — find its host plant in the Nursery.'
+      ? 'Every butterfly & moth has a caterpillar — special bees, snails & dragonflies live wild in the meadow.'
       : `Dock ${dock.length} of ${DOCK_MAX} · new catches go to the aviary when the dock is full.`;
   const footRight = isNursery
     ? `Raised ${state.stats.raised || 0} · Pupating now: ${counts.chrysalises}`
@@ -1382,14 +1482,15 @@ function renderAviary(preserveScroll = false) {
       const res = releaseButterfly(id);
       if (res.ok) {
         sfx.release();
-        showToast(`${sp.name} fluttered back into the meadow. Collection ${state.collection.length}/${COLLECTION_MAX}.`, '', '🕊️');
+        const backLine = sp.kind === 'snail' ? 'crawled back into the meadow' : sp.kind === 'dragonfly' ? 'darted back into the meadow' : sp.kind === 'bee' ? 'buzzed back into the meadow' : 'fluttered back into the meadow';
+        showToast(`${sp.name} ${backLine}. Collection ${state.collection.length}/${COLLECTION_MAX}.`, '', '🕊️');
       }
       return;
     }
     if (action === 'feed') {
       const res = feedButterfly(id);
       if (!res.ok) {
-        showToast(res.reason === 'nectar' ? 'Not enough nectar! Win a duel or catch a butterfly to earn more.' : `${sp.name} is already full of nectar.`, 'warn', '🍯');
+        showToast(res.reason === 'nectar' ? 'Not enough nectar! Win a duel or catch a wild critter to earn more.' : `${sp.name} is already full of nectar.`, 'warn', '🍯');
         return;
       }
       sfx.feed();
@@ -1397,12 +1498,16 @@ function renderAviary(preserveScroll = false) {
       if (res.levelUps > 0) { sfx.levelUp(); showToast(`Level up! ${sp.name} reached Lv. ${res.newLevel}.`, 'gold', '✨'); }
     } else if (action === 'dock') {
       const res = toggleDock(id);
-      if (!res.ok) { showToast('Your dock is full (5/5). Send one butterfly to the aviary first.', 'warn', '🪹'); return; }
+      if (!res.ok) { showToast('Your dock is full (5/5). Send one critter to the aviary first.', 'warn', '🪹'); return; }
       sfx.click();
-      showToast(res.inDock ? `${sp.name} moved into your dock.` : `${sp.name} moved to your aviary.`, '', res.inDock ? '🦋' : '🏡');
+      showToast(res.inDock ? `${sp.name} moved into your dock.` : `${sp.name} moved to your aviary.`, '', res.inDock ? sp.art.icon : '🏡');
     } else if (action === 'companion') {
       const out = toggleCompanion(id);
-      if (out) { sfx.setOut(); showToast(`${sp.name} flutters out beside you!`, 'good', '🦋'); }
+      if (out) {
+        sfx.setOut();
+        const outLine = sp.kind === 'snail' ? 'crawls out beside you!' : sp.kind === 'dragonfly' ? 'zips out beside you!' : sp.kind === 'bee' ? 'buzzes out beside you!' : 'flutters out beside you!';
+        showToast(`${sp.name} ${outLine}`, 'good', sp.art.icon);
+      }
       else { sfx.recall(); showToast(`${sp.name} settled back into the dock.`, '', '🏡'); }
     }
   });
@@ -1539,16 +1644,16 @@ function renderHelp() {
         <div class="help-head">
           <div class="eyebrow">Field notes</div>
           <h2>How to play Flutterfield</h2>
-          <p>A pocket guide to gliding, catching, raising caterpillars and friendly duels — ${SPECIES_BY_KIND.butterfly.length} butterflies and ${SPECIES_BY_KIND.moth.length} moths.</p>
+          <p>A pocket guide to gliding, catching, raising caterpillars and friendly duels — ${SPECIES_BY_KIND.butterfly.length} butterflies, ${SPECIES_BY_KIND.moth.length} moths, plus ${SPECIES_BY_KIND.bee.length} special bees, ${SPECIES_BY_KIND.snail.length} snails &amp; ${SPECIES_BY_KIND.dragonfly.length} dragonflies.</p>
         </div>
         <div class="help-grid">
-          <div class="help-card"><span class="help-ico">🧭</span><div><h3>Glide around the meadow</h3><p><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> or arrow keys to glide, <kbd>Shift</kbd> to dash. Drag to look around and scroll to zoom. Click the <b>Meadow Map</b> to fly there. Wild butterflies, moths, caterpillars and hidden pupae keep regenerating around the meadow — and snails, bees &amp; dragonflies are friendly locals you can say hello to!</p></div></div>
-          <div class="help-card"><span class="help-ico">🦋</span><div><h3>Approach &amp; catch</h3><p>Get close to a butterfly <em>or moth</em> — when a glowing ring appears, press <kbd>E</kbd>, click it, or use the approach prompt. Catch odds depend on rarity; a failed swing lets it flutter away. Your collection is capped at <b>${COLLECTION_MAX}</b> adults, so release critters you don't need to make room.</p></div></div>
+          <div class="help-card"><span class="help-ico">🧭</span><div><h3>Glide around the meadow</h3><p><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> or arrow keys to glide, <kbd>Shift</kbd> to dash. Drag to look around and scroll to zoom. Click the <b>Meadow Map</b> to fly there. Wild butterflies, moths, caterpillars and hidden pupae keep regenerating around the meadow — and snails, bees &amp; dragonflies are friendly locals you can say hello to. Rare <b>special bees, snails and dragonflies</b> shimmer in the meadow and can be approached and caught too!</p></div></div>
+          <div class="help-card"><span class="help-ico">🦋</span><div><h3>Approach &amp; catch</h3><p>Get close to a wild butterfly, moth, special bee, snail or dragonfly — when a glowing ring appears, press <kbd>E</kbd>, click it, or use the approach prompt. Catch odds depend on rarity; a failed swing lets it escape for a while. Your collection is capped at <b>${COLLECTION_MAX}</b> adults, so release critters you don't need to make room.</p></div></div>
           <div class="help-card"><span class="help-ico">⚔️</span><div><h3>Send out a critter to duel</h3><p>In an encounter, choose <b>Send Out</b> instead of catching. Pick a fighter from your dock and duel side-by-side. Dueling costs ${BATTLE_ENERGY} energy; winning earns nectar, XP and calms the wild critter, boosting its catch chance by up to +34%.</p></div></div>
           <div class="help-card"><span class="help-ico">🍯</span><div><h3>Feed your dock</h3><p>Tap a critter in your dock, then <b>Feed Nectar</b> (${FEED_COST} nectar): +${FEED_ENERGY} energy, +${FEED_XP} XP and +${FEED_BOND} bond. Tired critters (under ${BATTLE_ENERGY} energy) can't duel until fed. Feeding can trigger a level-up!</p></div></div>
-          <div class="help-card"><span class="help-ico">🏡</span><div><h3>Dock of five, 100 collection &amp; Release</h3><p>Your dock holds five adults; extra catches wait in the aviary. The whole collection (dock + aviary) is capped at <b>${COLLECTION_MAX}</b> butterflies &amp; moths — catches and emergences pause at ${COLLECTION_MAX}/${COLLECTION_MAX} until you <b>Release</b> one from a card or dock popover. Released critters flutter back into the meadow and free a slot; releasing a full collection lets waiting chrysalises open right away.</p></div></div>
-          <div class="help-card"><span class="help-ico">✨</span><div><h3>Set out a companion</h3><p>Use <b>Set Out</b> on a docked critter to have it flutter beside you in the meadow. Rare, Epic and Legendary species really do sparkle — the rarer they are, the stronger and sparklier.</p></div></div>
-          <div class="help-card wide"><span class="help-ico">🐛</span><div><h3>Caterpillars, hidden chrysalises &amp; meadow friends</h3><p>Every one of the ${TOTAL_SPECIES} species starts life as a caterpillar! Pick up wiggly caterpillars near flower drifts (lime dots on the map), then feed them leaves in the <b>Nursery</b> — ${FEED_LEAVES_COST} leaves per meal, ${FEEDS_TO_PUPATE} meals to pupate into a jade chrysalis or silken cocoon. They open on their own about ${Math.round(CHRYSALIS_MS / 1000)}s later at a random level. Leaves regrow every ${Math.round(LEAVES_REGEN_MS / 1000)}s, up to ${LEAVES_CAP}.<br><br><b>Hidden pupae:</b> keep an eye out for a glint tucked under a tree, flower drift or leafy nook — a wild chrysalis or cocoon you can investigate with <kbd>E</kbd> and take to the Nursery (it's already pupated and emerges in roughly 15–25s).<br><br><b>Meadow friends:</b> get close to a snail 🐌, honeybee 🐝 or dragonfly 🐉 and press <kbd>E</kbd> to say hello. A snail shares a leaf (+1 🍃), a bee shares honeydew (+1 🍯), and a dragonfly brings both (+1 🍯 &amp; +1 🍃) — then each needs a short rest before another greeting.</p></div></div>
+          <div class="help-card"><span class="help-ico">🏡</span><div><h3>Dock of five, 100 collection &amp; Release</h3><p>Your dock holds five adults; extra catches wait in the aviary. The whole collection (dock + aviary) is capped at <b>${COLLECTION_MAX}</b> critters — catches and emergences pause at ${COLLECTION_MAX}/${COLLECTION_MAX} until you <b>Release</b> one from a card or dock popover. Released critters head back into the meadow and free a slot; releasing a full collection lets waiting chrysalises open right away.</p></div></div>
+          <div class="help-card"><span class="help-ico">✨</span><div><h3>Set out a companion</h3><p>Use <b>Set Out</b> on a docked critter to have it flutter or crawl beside you in the meadow. Rare, Epic and Legendary species really do sparkle — the rarer they are, the stronger and sparklier.</p></div></div>
+          <div class="help-card wide"><span class="help-ico">🐛</span><div><h3>Caterpillars, hidden chrysalises &amp; meadow friends</h3><p>Every butterfly and moth starts life as a caterpillar! Pick up wiggly caterpillars near flower drifts (lime dots on the map), then feed them leaves in the <b>Nursery</b> — ${FEED_LEAVES_COST} leaves per meal, ${FEEDS_TO_PUPATE} meals to pupate into a jade chrysalis or silken cocoon. They open on their own about ${Math.round(CHRYSALIS_MS / 1000)}s later at a random level. Leaves regrow every ${Math.round(LEAVES_REGEN_MS / 1000)}s, up to ${LEAVES_CAP}. Special bees, snails &amp; dragonflies (diamond gems on the map) don't pass through a nursery — catch them wild!<br><br><b>Hidden pupae:</b> keep an eye out for a glint tucked under a tree, flower drift or leafy nook — a wild chrysalis or cocoon you can investigate with <kbd>E</kbd> and take to the Nursery (it's already pupated and emerges in roughly 15–25s).<br><br><b>Meadow friends:</b> get close to an ordinary garden snail 🐌, honeybee 🐝 or dragonfly 🐉 and press <kbd>E</kbd> to say hello. A snail shares a leaf (+1 🍃), a bee shares honeydew (+1 🍯), and a dragonfly brings both (+1 🍯 &amp; +1 🍃) — then each needs a short rest before another greeting.</p></div></div>
         </div>
         <div class="help-rarity">
           <h3>Rarity &amp; strength</h3>
@@ -1681,6 +1786,22 @@ function drawMinimap() {
       ctx.beginPath(); ctx.arc(x, y, 6.4, 0, Math.PI * 2); ctx.stroke();
     }
   }
+  // special catchable bees, snails and dragonflies — diamond gems
+  for (const s of snap.specials || []) {
+    const x = C + s.x * sc, y = C + s.z * sc;
+    const rr = RARITIES[s.rarity];
+    const pulse = 0.5 + 0.5 * Math.sin(t * 3.4 + s.x * 0.6 + s.z * 0.5);
+    if (rr.sparkle > 0) {
+      ctx.globalAlpha = 0.2 + 0.3 * pulse; ctx.fillStyle = rr.border;
+      ctx.beginPath(); ctx.arc(x, y, 5.4 + rr.sparkle * 1.5 + pulse * 1.4, 0, Math.PI * 2); ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+    ctx.save(); ctx.translate(x, y); ctx.rotate(Math.PI / 4);
+    ctx.fillStyle = rr.color;
+    ctx.fillRect(-3.2, -3.2, 6.4, 6.4);
+    ctx.strokeStyle = 'rgba(255,255,255,.95)'; ctx.lineWidth = 1.2; ctx.strokeRect(-3.2, -3.2, 6.4, 6.4);
+    ctx.restore();
+  }
   // wild caterpillars — bright lime "inchworm" dots
   for (const cr of snap.caterpillars || []) {
     const x = C + cr.x * sc, y = C + cr.z * sc;
@@ -1738,7 +1859,7 @@ function bindStaticEvents() {
     if (!slot) return;
     if (slot.dataset.empty) {
       sfx.click();
-      showToast('Empty slot! Find a wild butterfly or moth, glide up close and press E to catch it — or raise one in the Nursery.', '', '🦋');
+      showToast('Empty slot! Find a wild critter, glide up close and press E to catch it — or raise a butterfly/moth in the Nursery.', '', '🦋');
       return;
     }
     if (activeModal || activeBattle) return;
@@ -1823,7 +1944,7 @@ function enterMeadow() {
   updateDockOffset();
   setTimeout(() => {
     if (state.collection.length > 0 || state.nursery.length > 0) showToast('Welcome back! Your critters are glad to see you.', 'good', '🌸');
-    else showToast('Glide to a butterfly or moth and press E to get a closer look — or find a caterpillar!', 'good', '🦋');
+    else showToast('Glide to a wild critter and press E to get a closer look — or find a caterpillar!', 'good', '🦋');
   }, 800);
   setTimeout(() => {
     if (!state.collection.length && !state.nursery.length && !activeModal && !activeBattle) {
