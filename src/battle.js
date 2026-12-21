@@ -63,7 +63,7 @@ export class Battle {
   open() {
     const enemyRankClass = `rarity-${this.wild.rarity}`;
     this.root.innerHTML = `
-      <div class="battle-screen ${enemyRankClass}" role="dialog" aria-modal="true" aria-label="Butterfly duel">
+      <div class="battle-screen ${enemyRankClass}" role="dialog" aria-modal="true" aria-label="${this.enemySpecies.name} duel">
         <canvas class="battle-canvas" id="battle-canvas"></canvas>
         <div class="battle-vignette"></div>
         <header class="battle-topbar">
@@ -451,7 +451,7 @@ export class Battle {
   async _faint(unit, side) {
     this.anims.faint = { side, t: 0, dur: 0.9 };
     sfx.dust();
-    this.say(`${unit.name} can't flutter on!`, side === 'player' ? 'enemy' : 'player');
+    this.say(`${unit.name} can't battle on!`, side === 'player' ? 'enemy' : 'player');
     await this.sleep(950);
   }
 
@@ -486,13 +486,15 @@ export class Battle {
     const lvlText = rewards.levelUps > 0
       ? `<div class="reward-levelup">✨ Level up! ${this.player.name} reached <b>Lv. ${rewards.newLevel}</b></div>`
       : '';
+    const vKind = this.enemySpecies.kind;
+    const vTitle = vKind === 'snail' ? 'What a find!' : vKind === 'dragonfly' ? 'What a zinger!' : vKind === 'bee' ? 'What a buzz!' : 'What a flutter!';
     this.setBusy(true);
     this.overlay.hidden = false;
     this.overlay.innerHTML = `
       <div class="duel-card victory-card rarity-${this.wild.rarity}">
         <div class="duel-ribbon">Victory</div>
         <div class="duel-sparkles" aria-hidden="true">✦ ✧ ✦</div>
-        <h2>What a flutter!</h2>
+        <h2>${vTitle}</h2>
         <p class="duel-sub">${this.enemy.name} is worn out and <b>calmed</b>. Calmed critters are much easier to catch.</p>
         <div class="duel-rewards">
           <div class="reward-chip"><span class="reward-ico">🍯</span><div><small>Nectar</small><strong>+${rewards.nectarGain}</strong></div></div>
@@ -502,7 +504,7 @@ export class Battle {
         ${lvlText}
         <div class="duel-actions">
           <button class="btn btn-primary btn-catch-duel" id="duel-catch-btn" type="button" ${atCap ? 'disabled' : ''}>
-            <span class="btn-ico">${atCap ? '🪹' : '🦋'}</span>
+            <span class="btn-ico">${atCap ? '🪹' : this.enemySpecies.art.icon}</span>
             <span><strong>${atCap ? `Collection full (${COLLECTION_MAX}/${COLLECTION_MAX})` : `Catch ${this.enemy.name}`}</strong><small>${atCap ? 'Release a critter from your Aviary, then catch it out in the meadow' : `${Math.round(chance * 100)}% chance · calmed bonus applied`}</small></span>
           </button>
           <button class="btn btn-ghost" id="duel-return-btn" type="button">Return to the meadow</button>
@@ -524,7 +526,7 @@ export class Battle {
     if (btnCheck && btnCheck.disabled) return;
     this.overlay.dataset.catching = '1';
     const btn = this.overlay.querySelector('#duel-catch-btn');
-    if (btn) { btn.disabled = true; btn.innerHTML = '<span class="btn-ico net-spin">🦋</span><span><strong>Swinging the net…</strong><small>Hold your breath</small></span>'; }
+    if (btn) { btn.disabled = true; btn.innerHTML = `<span class="btn-ico net-spin">${this.enemySpecies.art.icon}</span><span><strong>Swinging the net…</strong><small>Hold your breath</small></span>`; }
     sfx.whoosh();
     await this.sleep(950);
     if (this.closed) return;
@@ -563,12 +565,27 @@ export class Battle {
 
   _showCatchResult(success, res) {
     this.overlay.dataset.catching = '0';
+    const kind = this.enemySpecies.kind;
+    const caughtLine = kind === 'snail'
+      ? 'It cozied straight into your dock.'
+      : kind === 'dragonfly'
+        ? 'It zipped straight into your dock.'
+        : kind === 'bee'
+          ? 'It buzzed straight into your dock.'
+          : 'It fluttered straight into your dock.';
+    const escapedLine = kind === 'snail'
+      ? `${this.enemy.name} tucked into its shell and slipped away into the damp grass. It will wander back later.`
+      : kind === 'dragonfly'
+        ? `${this.enemy.name} darted off across the pond in a blur of glassy wings. It will return later.`
+        : kind === 'bee'
+          ? `${this.enemy.name} buzzed off over the flower drift in a blur of tiny wings. It will return later.`
+          : `${this.enemy.name} gave one indignant flick of its wings and fluttered off over the flowers. There are plenty more in the meadow.`;
     this.overlay.innerHTML = success ? `
       <div class="duel-card catch-card rarity-${this.wild.rarity}">
         <canvas class="duel-portrait" id="duel-portrait" width="260" height="220"></canvas>
         <div class="duel-ribbon">Caught!</div>
         <h2>${this.enemy.name} joins your collection</h2>
-        <p class="duel-sub">${res.inDock ? 'It fluttered straight into your dock.' : 'Your dock is full, so it settled into your aviary. You can swap it in any time.'}</p>
+        <p class="duel-sub">${res.inDock ? caughtLine : 'Your dock is full, so it settled into your aviary. You can swap it in any time.'}</p>
         <div class="duel-rewards">
           <div class="reward-chip"><span class="reward-ico">${this.enemySpecies.art.icon}</span><div><small>Rarity</small><strong>${this.enemyRarity.name}</strong></div></div>
           <div class="reward-chip"><span class="reward-ico">📖</span><div><small>Field guide</small><strong>${state.stats.caught} caught</strong></div></div>
@@ -579,7 +596,7 @@ export class Battle {
       <div class="duel-card catch-card miss-card">
         <div class="duel-ribbon">So close!</div>
         <h2>It slipped the net!</h2>
-        <p class="duel-sub">${this.enemy.name} gave one indignant flick of its wings and fluttered off over the flowers. There are plenty more in the meadow.</p>
+        <p class="duel-sub">${escapedLine}</p>
         <div class="duel-actions"><button class="btn btn-primary" id="duel-done-btn" type="button">Back to the meadow</button></div>
       </div>`;
     if (success) {
@@ -598,7 +615,7 @@ export class Battle {
     this.overlay.innerHTML = `
       <div class="duel-card defeat-card">
         <div class="duel-ribbon">Defeated</div>
-        <h2>Oh, wings!</h2>
+        <h2>Oh, dear!</h2>
         <p class="duel-sub">${this.player.name} needs a breather. ${this.enemy.name} was just too tough this time.</p>
         <div class="duel-tip"><span>💡</span><p>Tip: rarer critters are stronger. Feed your dock nectar to restore energy, level up in easier duels, or come back with a rarer friend. Remember you can release unwanted adults to stay under the ${COLLECTION_MAX}-critter limit.</p></div>
         <div class="duel-actions"><button class="btn btn-primary" id="duel-done-btn" type="button">Back to the meadow</button></div>

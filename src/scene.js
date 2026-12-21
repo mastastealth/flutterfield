@@ -8,7 +8,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
-  SPECIES_BY_ID, RARITIES, clamp, rand, randInt, mulberry32,
+  SPECIES_BY_ID, RARITIES, calcStats, clamp, rand, randInt, mulberry32,
 } from './data.js';
 import { getWingCanvas } from './art.js';
 import { getBlenderGeometry, getTaggedGeometry } from './models.js';
@@ -31,6 +31,7 @@ const FRIEND_LABELS = {
   dragonfly: { name: 'Dragonfly', emoji: '🐉', sub: 'Pond acrobat' },
 };
 const SPOT_LABELS = { plant: 'leafy plant', flower: 'flower drift', tree: 'tree' };
+const SPECIAL_SPECIES = Object.values(SPECIES_BY_ID).filter((s) => s.kind === 'snail' || s.kind === 'dragonfly' || s.kind === 'bee');
 const WORLD_SCALE = 1.24;
 
 // Adaptive quality tiers. `auto` starts on balanced and climbs/drops between
@@ -462,14 +463,33 @@ class WildAgent {
 }
 
 // ---------------------------------------------------------------------------
-// Companion (a caught butterfly set out in the meadow)
+// Companion (a caught critter set out in the meadow)
 // ---------------------------------------------------------------------------
 class CompanionAgent {
   constructor(world, bf) {
     this.world = world;
     this.bf = bf;
-    this.rig = createButterflyRig(bf.speciesId, bf.seed, { maxAniso: world.maxAniso, extraScale: 1.04, pick: { kind: 'companion', id: bf.id } });
-    this.group = this.rig.group;
+    const sp = SPECIES_BY_ID[bf.speciesId];
+    this.special = sp.kind === 'snail' || sp.kind === 'dragonfly' || sp.kind === 'bee';
+    this.isSnail = this.special && sp.kind === 'snail';
+    this.isBee = this.special && sp.kind === 'bee';
+    this.ownMats = [];
+    if (this.special) {
+      const rig = createSpecialRig(bf.speciesId, {
+        maxAniso: world.maxAniso,
+        scale: this.isSnail ? 1.5 : this.isBee ? 1.75 : 1.6,
+        variant: bf.seed % 2,
+      });
+      const pick = { pick: { kind: 'companion', id: bf.id } };
+      rig.pickTargets.forEach((m) => { m.userData.rig = pick; });
+      this.rig = { ...rig, pick: pick.pick };
+      this.group = rig.group;
+      this.group.scale.setScalar(rig.baseScale * 1.04);
+      this.ownMats = rig.mats;
+    } else {
+      this.rig = createButterflyRig(bf.speciesId, bf.seed, { maxAniso: world.maxAniso, extraScale: 1.04, pick: { kind: 'companion', id: bf.id } });
+      this.group = this.rig.group;
+    }
     world.scene.add(this.group);
     this.phase = rand(0, Math.PI * 2);
     this.vel = new THREE.Vector3();
@@ -484,7 +504,9 @@ class CompanionAgent {
     const rightX = Math.cos(w.yaw), rightZ = -Math.sin(w.yaw);
     const tx = w.focus.x + fwdX * 2.1 - rightX * 2.4;
     const tz = w.focus.z + fwdZ * 2.1 - rightZ * 2.4;
-    const ty = groundY(tx, tz) + 2.1;
+    const ty = this.isSnail
+      ? groundY(tx, tz) + 0.05
+      : this.isBee ? Math.max(terrainHeight(tx, tz), WATER_Y) + 1.05 : groundY(tx, tz) + 2.1;
     if (instant) {
       this.group.position.set(tx, ty, tz);
       this.vel.set(0, 0, 0);
@@ -498,7 +520,11 @@ class CompanionAgent {
     const rightX = Math.cos(w.yaw), rightZ = -Math.sin(w.yaw);
     const tx = w.focus.x + fwdX * 2.2 - rightX * 2.5;
     const tz = w.focus.z + fwdZ * 2.2 - rightZ * 2.5;
-    const ty = groundY(tx, tz) + 2.15 + Math.sin(time * 1.8 + this.phase) * 0.24;
+    const ty = this.isSnail
+      ? groundY(tx, tz) + 0.05 + Math.sin(time * 2.3 + this.phase) * 0.012
+      : this.isBee
+        ? Math.max(terrainHeight(tx, tz), WATER_Y) + 1.08 + Math.sin(time * 2.6 + this.phase) * 0.18
+        : groundY(tx, tz) + 2.15 + Math.sin(time * 1.8 + this.phase) * 0.24;
     const k = 5.2, d = 4.2;
     this.vel.x += ((tx - pos.x) * k - this.vel.x * d) * dt;
     this.vel.y += ((ty - pos.y) * k - this.vel.y * d) * dt;
@@ -508,10 +534,19 @@ class CompanionAgent {
     const hSpeed = Math.hypot(this.vel.x, this.vel.z);
     if (hSpeed > 0.12) this.yaw = dampAngle(this.yaw, Math.atan2(this.vel.x, this.vel.z), 5, dt);
     this.group.rotation.y = this.yaw;
-    this.group.rotation.x = damp(this.group.rotation.x || 0, clamp(-this.vel.y * 0.18, -0.25, 0.25), 5, dt);
-    const glide = Math.sin(time * 0.5 + this.phase) > 0.84;
-    const flap = glide ? 0.46 + Math.sin(time * 1.8 + this.phase) * 0.07 : 0.26 + Math.sin(time * 6.6 + this.phase) * 0.8;
-    setRigFlap(this.rig, flap);
+    this.group.rotation.x = damp(this.group.rotation.x || 0, this.isSnail ? 0 : clamp(-this.vel.y * 0.18, -0.25, 0.25), 5, dt);
+    if (this.isSnail) {
+      this.group.rotation.z = Math.sin(time * 2.1 + this.phase) * 0.03;
+    } else {
+      this.group.rotation.z = 0;
+      const glide = Math.sin(time * 0.5 + this.phase) > 0.84;
+      const flap = this.isBee
+        ? 0.24 + Math.sin(time * 56 + this.phase) * 0.66
+        : this.special
+          ? 0.12 + Math.sin(time * 24 + this.phase) * 0.34
+          : (glide ? 0.46 + Math.sin(time * 1.8 + this.phase) * 0.07 : 0.26 + Math.sin(time * 6.6 + this.phase) * 0.8);
+      setRigFlap(this.rig, flap);
+    }
     if (this.world.doSparkles) updateRigSparkles(this.rig, time, dt * (this.world.quality?.sparkleEvery || 1));
   }
 
@@ -519,6 +554,7 @@ class CompanionAgent {
     this.world.scene.remove(this.group);
     this.rig.sparkles?.geometry.dispose();
     this.rig.sparkles?.material.dispose();
+    for (const m of this.ownMats || []) m.dispose?.();
   }
 }
 
@@ -977,43 +1013,135 @@ function getFriendWingMat(kind, maxAniso) {
   return _dragonWingMat;
 }
 
+// Special catchable bees, snails and dragonflies use the same Blender-authored
+// friend meshes, tinted per species with a faint rarity aura so they stand
+// apart from the ordinary meadow locals.
+function createSpecialRig(speciesId, opts = {}) {
+  const sp = SPECIES_BY_ID[speciesId];
+  const pal = sp.art.palette;
+  const rarity = RARITIES[sp.rarity];
+  const kind = sp.kind;
+  const group = new THREE.Group();
+  const mats = [];
+  const tintMat = (hex, rough, metal) => {
+    const m = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      color: new THREE.Color(hex),
+      emissive: new THREE.Color(pal.glow),
+      emissiveIntensity: 0.1 + rarity.sparkle * 0.045,
+      roughness: rough,
+      metalness: metal,
+    });
+    mats.push(m);
+    return m;
+  };
+  const scale = opts.scale ?? (kind === 'snail' ? 1.5 : kind === 'bee' ? 1.75 : 1.6);
+  group.scale.setScalar(scale);
+  let body, shell = null, rightPivot = null, leftPivot = null;
+  if (kind === 'snail') {
+    body = new THREE.Mesh(getBlenderGeometry('snail_body'), tintMat(pal.base1, 0.5, 0.03));
+    shell = new THREE.Mesh(getBlenderGeometry('snail_shell'), tintMat(pal.accent, 0.24, 0.14));
+    group.add(body, shell);
+  } else if (kind === 'bee') {
+    body = new THREE.Mesh(getBlenderGeometry('bee_body'), tintMat(pal.base1, 0.46, 0.04));
+    group.add(body);
+    const wingGeo = getBlenderGeometry('bee_wing');
+    const wingMat = getFriendWingMat('bee', opts.maxAniso).clone();
+    wingMat.color = new THREE.Color(pal.accent).lerp(new THREE.Color('#ffffff'), 0.5);
+    mats.push(wingMat);
+    rightPivot = new THREE.Group(); rightPivot.position.set(0, 0.132, 0.050);
+    const wr = new THREE.Mesh(wingGeo, wingMat); rightPivot.add(wr);
+    leftPivot = new THREE.Group(); leftPivot.position.set(0, 0.132, 0.050); leftPivot.scale.x = -1;
+    const wl = new THREE.Mesh(wingGeo, wingMat); leftPivot.add(wl);
+    group.add(rightPivot, leftPivot);
+  } else {
+    const variant = opts.variant ?? sp.art.scale ?? 0;
+    const bodyName = variant % 2 === 0 ? 'dragonfly_body_0' : 'dragonfly_body_1';
+    body = new THREE.Mesh(getBlenderGeometry(bodyName), tintMat(pal.base1, 0.42, 0.05));
+    group.add(body);
+    const wingGeo = getBlenderGeometry('dragonfly_wing');
+    const wingMat = getFriendWingMat('dragonfly', opts.maxAniso).clone();
+    wingMat.color = new THREE.Color(pal.accent).lerp(new THREE.Color('#ffffff'), 0.38);
+    mats.push(wingMat);
+    rightPivot = new THREE.Group(); rightPivot.position.set(0, 0.078, 0.024);
+    const wr = new THREE.Mesh(wingGeo, wingMat); rightPivot.add(wr);
+    leftPivot = new THREE.Group(); leftPivot.position.set(0, 0.078, 0.024); leftPivot.scale.x = -1;
+    const wl = new THREE.Mesh(wingGeo, wingMat); leftPivot.add(wl);
+    group.add(rightPivot, leftPivot);
+  }
+  const pickTargets = kind === 'snail' ? [body, shell] : [body, rightPivot.children[0], leftPivot.children[0]];
+  return { group, body, shell, rightPivot, leftPivot, mats, pickTargets, baseScale: scale, species: sp };
+}
+
 class FriendAgent {
-  constructor(world, kind, id, home, variant = 0) {
+  constructor(world, kind, id, home, variant = 0, speciesId = null) {
     this.world = world;
     this.kind = kind;
     this.id = id;
     this.home = home;
     this.variant = variant;
+    this.special = Boolean(speciesId);
+    this.speciesId = speciesId;
+    this.species = speciesId ? SPECIES_BY_ID[speciesId] : null;
     this.phase = rand(0, Math.PI * 2);
     this.happy = 0;
     this.readyAt = 0;
     this.radius = kind === 'dragonfly' ? FRIEND_RADIUS + 0.7 : kind === 'snail' ? FRIEND_RADIUS - 0.3 : FRIEND_RADIUS;
     this.cooldown = kind === 'dragonfly' ? 30000 : kind === 'bee' ? 35000 : 40000;
+    if (this.special && this.species) {
+      const r = RARITIES[this.species.rarity];
+      this.level = randInt(r.levels[0], r.levels[1]);
+      this.variance = Number(rand(0.97, 1.03).toFixed(3));
+      this.seed = randInt(1, 9999999);
+      this.calmed = false;
+      const stats = calcStats(speciesId, this.level, this.variance);
+      this.wild = {
+        id, speciesId, rarity: this.species.rarity, level: this.level,
+        variance: this.variance, seed: this.seed, stats, hp: stats.hp,
+        calmed: false, initial: true, tierIndex: 0,
+      };
+      this.radius += 0.25;
+    }
+    this.ownMats = [];
     getFriendMat();
-    this.group = new THREE.Group();
-    if (kind === 'snail') {
-      // Two Blender meshes: soft matte body + glossy spiral shell.
-      this.body = new THREE.Mesh(getBlenderGeometry('snail_body'), _friendMat);
-      this.shell = new THREE.Mesh(getBlenderGeometry('snail_shell'), getFriendShellMat());
-      this.group.add(this.body, this.shell);
-      this.pickTargets = [this.body, this.shell];
-      this.group.scale.setScalar(1.25);
+    if (this.special) {
+      const rig = createSpecialRig(speciesId, { maxAniso: world.maxAniso, variant, scale: kind === 'snail' ? 1.5 : kind === 'bee' ? 1.75 : 1.6 });
+      this.group = rig.group;
+      this.body = rig.body;
+      this.shell = rig.shell;
+      this.rightPivot = rig.rightPivot;
+      this.leftPivot = rig.leftPivot;
+      this.pickTargets = rig.pickTargets;
+      this.baseScale = rig.baseScale;
+      this.ownMats = rig.mats;
     } else {
-      const isBee = kind === 'bee';
-      const bodyName = isBee ? 'bee_body' : (variant % 2 === 0 ? 'dragonfly_body_0' : 'dragonfly_body_1');
-      this.body = new THREE.Mesh(getBlenderGeometry(bodyName), _friendMat);
-      this.group.add(this.body);
-      this.group.scale.setScalar(isBee ? 1.55 : 1.28);
-      const wingGeo = getBlenderGeometry(isBee ? 'bee_wing' : 'dragonfly_wing');
-      const wingMat = getFriendWingMat(kind, world.maxAniso);
-      const py = isBee ? 0.132 : 0.078;
-      const pz = isBee ? 0.050 : 0.024;
-      this.rightPivot = new THREE.Group(); this.rightPivot.position.set(0, py, pz);
-      const wr = new THREE.Mesh(wingGeo, wingMat); this.rightPivot.add(wr);
-      this.leftPivot = new THREE.Group(); this.leftPivot.position.set(0, py, pz); this.leftPivot.scale.x = -1;
-      const wl = new THREE.Mesh(wingGeo, wingMat); this.leftPivot.add(wl);
-      this.group.add(this.rightPivot, this.leftPivot);
-      this.pickTargets = [this.body, wr, wl];
+      this.group = new THREE.Group();
+      if (kind === 'snail') {
+        // Two Blender meshes: soft matte body + glossy spiral shell.
+        this.body = new THREE.Mesh(getBlenderGeometry('snail_body'), _friendMat);
+        this.shell = new THREE.Mesh(getBlenderGeometry('snail_shell'), getFriendShellMat());
+        this.group.add(this.body, this.shell);
+        this.pickTargets = [this.body, this.shell];
+        this.baseScale = 1.25;
+        this.group.scale.setScalar(this.baseScale);
+      } else {
+        const isBee = kind === 'bee';
+        const bodyName = isBee ? 'bee_body' : (variant % 2 === 0 ? 'dragonfly_body_0' : 'dragonfly_body_1');
+        this.body = new THREE.Mesh(getBlenderGeometry(bodyName), _friendMat);
+        this.group.add(this.body);
+        this.baseScale = isBee ? 1.55 : 1.28;
+        this.group.scale.setScalar(this.baseScale);
+        const wingGeo = getBlenderGeometry(isBee ? 'bee_wing' : 'dragonfly_wing');
+        const wingMat = getFriendWingMat(kind, world.maxAniso);
+        const py = isBee ? 0.132 : 0.078;
+        const pz = isBee ? 0.050 : 0.024;
+        this.rightPivot = new THREE.Group(); this.rightPivot.position.set(0, py, pz);
+        const wr = new THREE.Mesh(wingGeo, wingMat); this.rightPivot.add(wr);
+        this.leftPivot = new THREE.Group(); this.leftPivot.position.set(0, py, pz); this.leftPivot.scale.x = -1;
+        const wl = new THREE.Mesh(wingGeo, wingMat); this.leftPivot.add(wl);
+        this.group.add(this.rightPivot, this.leftPivot);
+        this.pickTargets = [this.body, wr, wl];
+      }
     }
     this.pickRig = { pick: { kind: 'friend', id } };
     for (const m of this.pickTargets) m.userData.rig = this.pickRig;
@@ -1067,7 +1195,8 @@ class FriendAgent {
       this.group.rotation.z = Math.sin(time * 2.1 + this.phase) * 0.03;
       const stretch = 1 + Math.sin(time * 2.3 + this.phase) * 0.045;
       this.body.scale.set(1 - (stretch - 1) * 0.5, stretch, 2 - stretch);
-      this.group.scale.setScalar(1.25 * (1 + Math.sin(happyK * 13) * 0.06 * happyK));
+      const baseScale = this.baseScale || 1.25;
+      this.group.scale.setScalar(baseScale * (1 + Math.sin(happyK * 13) * 0.06 * happyK));
     } else if (this.kind === 'bee') {
       this.a += this.dir * this.speed * (0.75 + 0.25 * Math.sin(time * 0.9 + this.phase)) * dt;
       const tx = h.x + Math.cos(this.a) * this.rx + Math.sin(this.a * 2.3 + this.phase) * 0.32;
@@ -1081,7 +1210,8 @@ class FriendAgent {
       this.group.rotation.z = clamp(-vx * 5 + Math.sin(time * 1.8 + this.phase) * 0.07, -0.35, 0.35);
       const flap = 0.22 + Math.sin(time * 56 + this.phase) * 0.68;
       this.rightPivot.rotation.z = flap; this.leftPivot.rotation.z = -flap;
-      this.group.scale.setScalar(1.55 * (1 + Math.sin(happyK * 15) * 0.07 * happyK));
+      const baseScale = this.baseScale || 1.55;
+      this.group.scale.setScalar(baseScale * (1 + Math.sin(happyK * 15) * 0.07 * happyK));
     } else {
       this.a += this.dir * this.speed * (0.8 + 0.22 * Math.sin(time * 0.6 + this.phase)) * dt;
       const tx = h.x + Math.cos(this.a) * this.rx + Math.cos(this.a * 2.4 + this.phase) * 1.15;
@@ -1095,11 +1225,15 @@ class FriendAgent {
       this.group.rotation.z = clamp(-vx * 10, -0.35, 0.35) + Math.sin(time * 2.2 + this.phase) * 0.06;
       const flap = 0.07 + Math.sin(time * 38 + this.phase) * 0.17;
       this.rightPivot.rotation.z = flap; this.leftPivot.rotation.z = -flap;
-      this.group.scale.setScalar(1.28 * (1 + Math.sin(happyK * 14) * 0.08 * happyK));
+      const baseScale = this.baseScale || 1.28;
+      this.group.scale.setScalar(baseScale * (1 + Math.sin(happyK * 14) * 0.08 * happyK));
     }
   }
 
-  dispose() { this.world.scene.remove(this.group); }
+  dispose() {
+    this.world.scene.remove(this.group);
+    for (const m of this.ownMats || []) m.dispose?.();
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1937,6 +2071,88 @@ export class MeadowWorld {
     // Dragonflies: two acrobats looping over the pond.
     add('dragonfly', { x: POND.x - 0.5, z: POND.z + 0.3, rx: 8.8, rz: 6.5 }, 0);
     add('dragonfly', { x: POND.x + 1.2, z: POND.z - 1.2, rx: 10.2, rz: 7.6 }, 1);
+    this._buildSpecialFriends();
+  }
+
+  _buildSpecialFriends() {
+    SPECIAL_SPECIES.forEach((sp, i) => {
+      this.spawnSpecialFriend(sp.id, { variant: i % 2 });
+    });
+  }
+
+  _pickSpecialHome(sp, opts = {}) {
+    const rank = RARITIES[sp.rarity].rank;
+    const idx = Math.max(0, SPECIAL_SPECIES.findIndex((s) => s.id === sp.id));
+    if (sp.kind === 'dragonfly') {
+      const rx = 6.6 + rank * 1.15 + (idx % 2) * 0.6;
+      const rz = 4.9 + rank * 0.95 + ((idx + 1) % 2) * 0.5;
+      return {
+        x: POND.x + ((idx % 2) ? -1.1 : 1.0) * (0.3 + rank * 0.35),
+        z: POND.z + ((idx % 3) - 1) * 0.75,
+        rx, rz,
+      };
+    }
+    const wantDist = 8.5 + rank * 6.5;
+    const baseAng = (idx * 2.399963) % (Math.PI * 2);
+    const cands = this.clusters.filter((c) => {
+      const d = Math.hypot(c.x, c.z);
+      if (d > BOUNDS_RADIUS - 3.5) return false;
+      if (pondD(c.x, c.z) < 1.45) return false;
+      if (opts.awayFrom && Math.hypot(c.x - opts.awayFrom.x, c.z - opts.awayFrom.z) < (opts.awayFrom.minDist || 8)) return false;
+      return true;
+    });
+    if (cands.length) {
+      const angDiff = (a, b) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)));
+      cands.sort((a, b) => {
+        const da = Math.abs(Math.hypot(a.x, a.z) - wantDist) + angDiff(Math.atan2(a.z, a.x), baseAng) * 6;
+        const db = Math.abs(Math.hypot(b.x, b.z) - wantDist) + angDiff(Math.atan2(b.z, b.x), baseAng) * 6;
+        return da - db;
+      });
+      const c = cands[0];
+      const off = 1.6 + (idx % 3) * 0.35;
+      const hx = clamp(c.x + Math.cos(baseAng) * off, -BOUNDS_RADIUS + 2.5, BOUNDS_RADIUS - 2.5);
+      const hz = clamp(c.z + Math.sin(baseAng) * off, -BOUNDS_RADIUS + 2.5, BOUNDS_RADIUS - 2.5);
+      if (pondD(hx, hz) >= 1.3) return { x: hx, z: hz };
+    }
+    return { x: Math.cos(baseAng) * wantDist, z: Math.sin(baseAng) * wantDist };
+  }
+
+  spawnSpecialFriend(speciesId, opts = {}) {
+    const sp = SPECIES_BY_ID[speciesId];
+    if (!sp || (sp.kind !== 'snail' && sp.kind !== 'dragonfly' && sp.kind !== 'bee')) return null;
+    if (this.hasSpecialFriend(speciesId)) return null;
+    const id = `special_${sp.id}`;
+    const home = opts.home || this._pickSpecialHome(sp, opts);
+    const variant = opts.variant ?? (sp.kind === 'dragonfly' ? sp.id.length % 2 : 0);
+    const agent = new FriendAgent(this, sp.kind, id, home, variant, speciesId);
+    this.friends.set(id, agent);
+    return agent;
+  }
+
+  hasSpecialFriend(speciesId) {
+    for (const f of this.friends.values()) {
+      if (f.special && f.speciesId === speciesId) return true;
+    }
+    return false;
+  }
+
+  removeFriend(id) {
+    const a = this.friends.get(id);
+    if (!a || !a.special) return null;
+    const speciesId = a.speciesId;
+    a.dispose();
+    this.friends.delete(id);
+    if (this.hovered === id) this.hovered = null;
+    if (this.nearest === id) { this.nearest = null; this.nearestKind = null; }
+    return speciesId;
+  }
+
+  resetSpecialFriends() {
+    for (const id of [...this.friends.keys()]) {
+      const a = this.friends.get(id);
+      if (a?.special) this.removeFriend(id);
+    }
+    this._buildSpecialFriends();
   }
 
   _buildAmbient() {
@@ -2398,9 +2614,15 @@ export class MeadowWorld {
     for (const a of this.caterpillars.values()) {
       caterpillars.push({ id: a.critter.id, x: a.group.position.x, z: a.group.position.z, rarity: a.critter.rarity, speciesId: a.critter.speciesId });
     }
+    const specials = [];
+    for (const a of this.friends.values()) {
+      if (a.special && a.wild) {
+        specials.push({ id: a.id, x: a.group.position.x, z: a.group.position.z, rarity: a.wild.rarity, speciesId: a.speciesId, kind: a.kind });
+      }
+    }
     return {
       focusX: this.focus.x, focusZ: this.focus.z, yaw: this.yaw, pitch: this.pitch, dist: this.dist,
-      wilds, caterpillars,
+      wilds, caterpillars, specials,
       companion: this.companion ? { x: this.companion.group.position.x, z: this.companion.group.position.z, rarity: this.companion.bf.rarity } : null,
     };
   }
@@ -2601,7 +2823,11 @@ export class MeadowWorld {
       } else if (nearestKind === 'pupa' && nearest) {
         info = { kind: 'pupa', id: nearest.pupa.id, speciesId: nearest.pupa.speciesId, rarity: nearest.pupa.rarity, spotType: nearest.spot.type, level: 0, calmed: false };
       } else if (nearestKind === 'friend' && nearest) {
-        info = { kind: 'friend', id: nearest.id, friendKind: nearest.kind, level: 0, calmed: false };
+        info = {
+          kind: 'friend', id: nearest.id, friendKind: nearest.kind,
+          level: nearest.special ? nearest.wild.level : 0, calmed: false,
+          special: nearest.special, speciesId: nearest.speciesId, rarity: nearest.wild?.rarity,
+        };
       }
       this.callbacks.onProximity?.(info);
     }
@@ -2682,6 +2908,27 @@ export class MeadowWorld {
       this.ring.scale.set(sc, sc, sc);
       this.ring.material.opacity = 0.55 + Math.sin(time * 4.2) * 0.16;
     } else if (targetKind === 'friend') {
+      if (target.special) {
+        const w = target.wild, sp = target.species, r = RARITIES[w.rarity];
+        const d = Math.hypot(target.group.position.x - this.targetFocus.x, target.group.position.z - this.targetFocus.z);
+        const canInteract = mode === 'near' || d <= target.radius + 0.8;
+        const key = `special:${target.id}:${mode}:${canInteract ? 1 : 0}:${w.calmed ? 1 : 0}`;
+        if (key !== this.labelKey) {
+          this.labelKey = key;
+          this.labelEl.className = `world-label rarity-${w.rarity}${w.calmed ? ' calmed' : ''}`;
+          this.labelEl.innerHTML = `<span class="wl-gem" style="--c:${r.color}"></span><span class="wl-name">${sp.name}</span><span class="wl-lv">Lv.${w.level}</span><span class="wl-rar">${w.calmed ? 'Calmed' : r.name}</span>${canInteract ? '<span class="wl-key">E</span>' : '<span class="wl-hint">glide closer</span>'}`;
+        }
+        _tmpAnchor.copy(target.group.position);
+        _tmpAnchor.y += target.kind === 'snail' ? 0.85 : target.kind === 'bee' ? 1.12 : 1.2;
+        this._placeLabel(_tmpAnchor);
+        this.ring.material.color.set(r.color);
+        this.ring.visible = true;
+        this.ring.position.set(target.group.position.x, Math.max(terrainHeight(target.group.position.x, target.group.position.z), WATER_Y) + 0.07, target.group.position.z);
+        const sc = (target.kind === 'snail' ? 0.82 : 0.95) + Math.sin(time * 4.2) * 0.07;
+        this.ring.scale.set(sc, sc, sc);
+        this.ring.material.opacity = 0.58 + Math.sin(time * 4.2) * 0.16;
+        return;
+      }
       const meta = FRIEND_LABELS[target.kind];
       const d = Math.hypot(target.group.position.x - this.targetFocus.x, target.group.position.z - this.targetFocus.z);
       const canInteract = mode === 'near' || d <= target.radius + 0.8;

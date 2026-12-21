@@ -403,6 +403,222 @@ export const SPECIES = [
       palette: { base1: '#fbf7ee', base2: '#ded5c4', accent: '#2d2a35', dark: '#17151d', light: '#ffffff', spot: '#d9c18e', glow: '#fff1d0' },
     },
   },
+
+  // ------------------------------------------------- SPECIAL MEADOW SNAILS
+  {
+    id: 'amber-snail',
+    name: 'Amber Snail',
+    latin: 'Succinea putris',
+    kind: 'snail', rarity: 'common',
+    base: { hp: 52, atk: 38, def: 48, spd: 30 },
+    signature: { name: 'Amber Cling', power: 50, acc: 0.99, desc: 'A sticky shell-hug that is surprisingly hard to shake off.' },
+    desc: 'A glossy little wanderer with a shell like a drop of warm honey. It leaves a shining trail through the damp grass and is delighted to meet you.',
+    fact: 'Amber snails often shelter on waterside plants and reeds.',
+    art: {
+      shape: 'snail', pattern: 'amber', scale: 1.0, icon: '🐌',
+      palette: { base1: '#f2b45e', base2: '#b9712e', accent: '#6b3d19', dark: '#3a2412', light: '#fff0cf', spot: '#ffd58a', glow: '#ffc46b' },
+    },
+  },
+  {
+    id: 'grove-snail',
+    name: 'Grove Snail',
+    latin: 'Cepaea nemoralis',
+    kind: 'snail', rarity: 'uncommon',
+    base: { hp: 58, atk: 44, def: 52, spd: 32 },
+    signature: { name: 'Shell Slam', power: 57, acc: 0.96, desc: 'A confident bonk with a banded spiral shell.' },
+    desc: 'No two Grove Snails wear quite the same stripes. This one has a sunny shell and a fondness for shady hedgerows.',
+    fact: 'Their banding patterns are inherited and vary wildly between neighbours.',
+    art: {
+      shape: 'snail', pattern: 'grove', scale: 1.0, icon: '🐌',
+      palette: { base1: '#f0d060', base2: '#8d5a2f', accent: '#d8a43d', dark: '#24170d', light: '#fff4c9', spot: '#5d3b20', glow: '#ffe27a' },
+    },
+  },
+  {
+    id: 'violet-globe-snail',
+    name: 'Violet Globe Snail',
+    latin: 'Helix lucorum',
+    kind: 'snail', rarity: 'rare',
+    base: { hp: 66, atk: 50, def: 60, spd: 34 },
+    signature: { name: 'Violet Whorl', power: 64, acc: 0.94, desc: 'A dizzying spiral spin that leaves foes seeing purple.' },
+    desc: 'A plump, glossy snail with a deep violet sheen. On cool mornings it emerges to trace slow spirals in the dew.',
+    fact: 'Its thick shell helps it wait out dry spells in a sealed summer sleep.',
+    art: {
+      shape: 'snail', pattern: 'violet', scale: 1.05, icon: '🐌',
+      palette: { base1: '#8b62d6', base2: '#4d2d86', accent: '#2c1748', dark: '#180d2b', light: '#efe2ff', spot: '#c7a6ff', glow: '#b491ff' },
+    },
+  },
+  {
+    id: 'opalescent-tree-snail',
+    name: 'Opalescent Tree Snail',
+    latin: 'Samoana attenuata',
+    kind: 'snail', rarity: 'epic',
+    base: { hp: 72, atk: 60, def: 62, spd: 42 },
+    signature: { name: 'Pearl Glide', power: 68, acc: 0.93, desc: 'A shimmering slide that dazzles before it bonks.' },
+    desc: 'A jewel of the treetops, its shell flashes pearl, mint and rose as it turns. It descends only for the freshest leaves.',
+    fact: 'Tree snails are slow-growing and some live for many years.',
+    art: {
+      shape: 'snail', pattern: 'opalescent', scale: 1.08, icon: '🐌',
+      palette: { base1: '#a8f0e2', base2: '#7c8ff0', accent: '#d88ecf', dark: '#2c2450', light: '#f2fffc', spot: '#ffd1ec', glow: '#b8f6ff' },
+    },
+  },
+  {
+    id: 'golden-emperor-snail',
+    name: 'Golden Emperor Snail',
+    latin: 'Achatina aurea',
+    kind: 'snail', rarity: 'legendary',
+    base: { hp: 84, atk: 66, def: 74, spd: 38 },
+    signature: { name: 'Imperial Shell', power: 74, acc: 0.92, desc: 'A stately, gleaming ram that echoes like a struck bell.' },
+    desc: 'A rare giant said to guard the oldest flower banks. Its polished golden shell catches every sunbeam and its eyestalks regard you with calm majesty.',
+    fact: 'Ancient shell relics of great land snails can last for thousands of years.',
+    art: {
+      shape: 'snail', pattern: 'golden', scale: 1.15, icon: '🐌',
+      palette: { base1: '#ffd66b', base2: '#b77a16', accent: '#fff0b0', dark: '#3e2908', light: '#fff9df', spot: '#ffffff', glow: '#ffe08a' },
+    },
+  },
+
+  // --------------------------------------------- SPECIAL MEADOW DRAGONFLIES
+  {
+    id: 'scarlet-darter',
+    name: 'Scarlet Darter',
+    latin: 'Crocothemis erythraea',
+    kind: 'dragonfly', rarity: 'common',
+    base: { hp: 46, atk: 50, def: 36, spd: 62 },
+    signature: { name: 'Scarlet Dart', power: 52, acc: 0.97, desc: 'A bright red zip across the pond.' },
+    desc: 'A fiery little acrobat that skims the water in short, snappy dashes. Its scarlet glow is easy to spot on a sunny afternoon.',
+    fact: 'Dragonflies can hover and even fly backwards.',
+    art: {
+      shape: 'dragonfly', pattern: 'scarlet', scale: 1.0, icon: '🪰',
+      palette: { base1: '#ff5a3c', base2: '#b5261b', accent: '#ffb17a', dark: '#36100b', light: '#fff0e4', spot: '#ffd18a', glow: '#ff8a5c' },
+    },
+  },
+  {
+    id: 'blue-dasher',
+    name: 'Blue Dasher',
+    latin: 'Pachydiplax longipennis',
+    kind: 'dragonfly', rarity: 'uncommon',
+    base: { hp: 50, atk: 54, def: 38, spd: 66 },
+    signature: { name: 'Blue Bolt', power: 58, acc: 0.96, desc: 'A powder-blue blur with a sharp turnaround.' },
+    desc: 'A sky-blue daredevil with pale, glassy wings. It loves to perch on the tallest reed and watch the whole pond.',
+    fact: 'Males develop a dusty blue bloom on their bodies as they mature.',
+    art: {
+      shape: 'dragonfly', pattern: 'blue', scale: 1.02, icon: '🪰',
+      palette: { base1: '#58b7ff', base2: '#2456c9', accent: '#bde8ff', dark: '#0e1c42', light: '#f0faff', spot: '#ffffff', glow: '#7dd0ff' },
+    },
+  },
+  {
+    id: 'green-darner',
+    name: 'Green Darner',
+    latin: 'Anax junius',
+    kind: 'dragonfly', rarity: 'rare',
+    base: { hp: 58, atk: 62, def: 44, spd: 70 },
+    signature: { name: 'Darner Dash', power: 64, acc: 0.94, desc: 'A powerful, patrolling rush that feels like a green gust.' },
+    desc: 'A big, bold dragonfly with a bright green thorax and a long, mosaic tail. It patrols the pond like a tiny emerald helicopter.',
+    fact: 'Green darners are strong migrators and travel huge distances.',
+    art: {
+      shape: 'dragonfly', pattern: 'green', scale: 1.06, icon: '🪰',
+      palette: { base1: '#5edb8a', base2: '#1d8f5a', accent: '#c8ff9e', dark: '#0b2c1d', light: '#effff2', spot: '#ffe66e', glow: '#8affb0' },
+    },
+  },
+  {
+    id: 'roseate-skimmer',
+    name: 'Roseate Skimmer',
+    latin: 'Orthemis ferruginea',
+    kind: 'dragonfly', rarity: 'epic',
+    base: { hp: 64, atk: 68, def: 48, spd: 72 },
+    signature: { name: 'Rose Rush', power: 69, acc: 0.93, desc: 'A sweeping petal-pink strike from above.' },
+    desc: 'A stunning rosy dragonfly whose body shifts from magenta to copper in the light. It cruises the flower banks with effortless grace.',
+    fact: 'Skimmers are among the most colourful dragonflies in the Americas.',
+    art: {
+      shape: 'dragonfly', pattern: 'roseate', scale: 1.08, icon: '🪰',
+      palette: { base1: '#ff7fbf', base2: '#c23380', accent: '#ffd0e6', dark: '#3d1230', light: '#fff2f9', spot: '#ffe28a', glow: '#ff9ed0' },
+    },
+  },
+  {
+    id: 'golden-ringed-dragonfly',
+    name: 'Golden-ringed Dragonfly',
+    latin: 'Cordulegaster boltonii',
+    kind: 'dragonfly', rarity: 'legendary',
+    base: { hp: 76, atk: 76, def: 54, spd: 78 },
+    signature: { name: 'Golden Ring', power: 75, acc: 0.92, desc: 'A looping golden strike that gleams like a falling crown.' },
+    desc: 'A magnificent dark dragonfly banded in bright gold, said to appear only over the clearest streams. Its huge green eyes miss nothing.',
+    fact: 'Golden-ringed dragonflies are powerful flyers that patrol stream corridors.',
+    art: {
+      shape: 'dragonfly', pattern: 'goldenring', scale: 1.12, icon: '🪰',
+      palette: { base1: '#2c333b', base2: '#14181d', accent: '#ffd24a', dark: '#0a0d10', light: '#fff6cf', spot: '#ffe98a', glow: '#ffdf6e' },
+    },
+  },
+
+  // --------------------------------------------- SPECIAL MEADOW BEES
+  {
+    id: 'buff-bumblebee',
+    name: 'Buff-tailed Bumblebee',
+    latin: 'Bombus terrestris',
+    kind: 'bee', rarity: 'common',
+    base: { hp: 52, atk: 44, def: 42, spd: 42 },
+    signature: { name: 'Buff Buzz', power: 51, acc: 0.98, desc: 'A cosy, booming headbutt wrapped in tawny fuzz.' },
+    desc: 'A round, velvety pollinator with tawny bands and a warm buff tail. Catchable bumblebees are a little bolder than the meadow honeybees and love to inspect every bright flower.',
+    fact: 'Buff-tailed bumblebees are early risers and can forage on cool mornings.',
+    art: {
+      shape: 'bee', pattern: 'buff', scale: 1.0, icon: '🐝',
+      palette: { base1: '#f4c44e', base2: '#3a2b1c', accent: '#fff0b8', dark: '#1f160d', light: '#fff8e0', spot: '#ffe28a', glow: '#ffd56e' },
+    },
+  },
+  {
+    id: 'blue-banded-bee',
+    name: 'Blue-banded Bee',
+    latin: 'Amegilla cingulata',
+    kind: 'bee', rarity: 'uncommon',
+    base: { hp: 54, atk: 48, def: 42, spd: 50 },
+    signature: { name: 'Azure Drum', power: 56, acc: 0.96, desc: 'A rapid, buzzing shimmer of electric-blue bands.' },
+    desc: 'A streamlined native bee wearing vivid metallic-blue stripes across a dark abdomen. It darts between blossoms so fast its wings blur into little clouds.',
+    fact: 'Blue-banded bees are solitary and famously fast fliers.',
+    art: {
+      shape: 'bee', pattern: 'blueband', scale: 1.02, icon: '🐝',
+      palette: { base1: '#3e8ee8', base2: '#16233f', accent: '#9fdcff', dark: '#0a142b', light: '#eef8ff', spot: '#b9e8ff', glow: '#6db8ff' },
+    },
+  },
+  {
+    id: 'violet-carpenter-bee',
+    name: 'Violet Carpenter Bee',
+    latin: 'Xylocopa violacea',
+    kind: 'bee', rarity: 'rare',
+    base: { hp: 60, atk: 58, def: 48, spd: 54 },
+    signature: { name: 'Violet Drill', power: 64, acc: 0.94, desc: 'A glossy violet charge that buzzes like a tiny drill.' },
+    desc: 'A big, glossy black bee whose body and wings flash deep violet in the sun. It nests in old wood and patrols the flower banks with a low, resonant hum.',
+    fact: 'Carpenter bees are named for their habit of tunnelling into dead wood.',
+    art: {
+      shape: 'bee', pattern: 'violet', scale: 1.06, icon: '🐝',
+      palette: { base1: '#5a3fc0', base2: '#1b1238', accent: '#a98bff', dark: '#0b071c', light: '#f0e9ff', spot: '#c7b2ff', glow: '#9a7bff' },
+    },
+  },
+  {
+    id: 'neon-cuckoo-bee',
+    name: 'Neon Cuckoo Bee',
+    latin: 'Thyreus nitidulus',
+    kind: 'bee', rarity: 'epic',
+    base: { hp: 66, atk: 64, def: 50, spd: 60 },
+    signature: { name: 'Neon Pulse', power: 69, acc: 0.93, desc: 'A dazzling electric-blue flash that stuns the senses.' },
+    desc: 'A jewel-like cuckoo bee patterned in electric blue and black. It slips quietly into other bees\u2019 nests and is as cunning as it is stunning.',
+    fact: 'Cuckoo bees lay their eggs in the nests of other bee species.',
+    art: {
+      shape: 'bee', pattern: 'neon', scale: 1.08, icon: '🐝',
+      palette: { base1: '#32c7ff', base2: '#0b1b2e', accent: '#9ff1ff', dark: '#051019', light: '#e8fcff', spot: '#ffffff', glow: '#5fe0ff' },
+    },
+  },
+  {
+    id: 'wallaces-giant-bee',
+    name: "Wallace's Giant Bee",
+    latin: 'Megachile pluto',
+    kind: 'bee', rarity: 'legendary',
+    base: { hp: 80, atk: 74, def: 62, spd: 54 },
+    signature: { name: 'Giant Mandible', power: 76, acc: 0.92, desc: 'A formidable pinch from jaws like polished antlers.' },
+    desc: 'The largest bee on Earth: a jet-black titan with huge deer-like mandibles and bold cream-gold bands. Seeing one in the meadow is a once-in-a-lifetime event.',
+    fact: 'Wallace\u2019s giant bees were thought lost for decades before being rediscovered.',
+    art: {
+      shape: 'bee', pattern: 'giant', scale: 1.16, icon: '🐝',
+      palette: { base1: '#2a211c', base2: '#120e0b', accent: '#f2b544', dark: '#080605', light: '#fff4d6', spot: '#ffe08a', glow: '#ffca5e' },
+    },
+  },
 ];
 
 // ---------------------------------------------------------------------------
@@ -438,9 +654,13 @@ const CATERPILLAR_INFO = {
 
 for (const s of SPECIES) {
   s.kind = s.kind || 'butterfly';
-  const info = CATERPILLAR_INFO[s.id] || { host: 'Meadow leaves', cat: { body: '#9ccf6e', band: '#f0dd80', accent: '#4e7a41', style: 'striped' } };
+  const isLepidopteran = s.kind === 'butterfly' || s.kind === 'moth';
+  const info = isLepidopteran
+    ? (CATERPILLAR_INFO[s.id] || { host: 'Meadow leaves', cat: { body: '#9ccf6e', band: '#f0dd80', accent: '#4e7a41', style: 'striped' } })
+    : { host: s.kind === 'snail' ? 'Pond banks & damp leaves' : s.kind === 'bee' ? 'Flower drifts & blossom' : 'Pond margins & reeds' };
   s.host = info.host;
-  s.caterpillar = info.cat;
+  if (info.cat) s.caterpillar = info.cat;
+  s.hasCaterpillar = isLepidopteran;
 }
 
 export const SPECIES_BY_ID = Object.fromEntries(SPECIES.map((s) => [s.id, s]));
@@ -453,8 +673,12 @@ export const SPECIES_BY_RARITY = RARITY_ORDER.reduce((acc, r) => {
 export const SPECIES_BY_KIND = {
   butterfly: SPECIES.filter((s) => s.kind === 'butterfly'),
   moth: SPECIES.filter((s) => s.kind === 'moth'),
+  bee: SPECIES.filter((s) => s.kind === 'bee'),
+  snail: SPECIES.filter((s) => s.kind === 'snail'),
+  dragonfly: SPECIES.filter((s) => s.kind === 'dragonfly'),
 };
-export const KIND_LABEL = { butterfly: 'Butterfly', moth: 'Moth' };
+export const KIND_LABEL = { butterfly: 'Butterfly', moth: 'Moth', bee: 'Bee', snail: 'Snail', dragonfly: 'Dragonfly' };
+export const SPECIAL_KINDS = ['bee', 'snail', 'dragonfly'];
 export const TOTAL_SPECIES = SPECIES.length;
 
 // ---------------------------------------------------------------------------
