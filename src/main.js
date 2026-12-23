@@ -7,23 +7,38 @@ import './style.css';
 import { MeadowWorld, POND, BOUNDS_RADIUS } from './scene.js';
 import {
   SPECIES, SPECIES_BY_ID, SPECIES_BY_RARITY, SPECIES_BY_KIND, TOTAL_SPECIES, KIND_LABEL,
-  RARITIES, RARITY_ORDER, STAT_LABELS,
-  createWild, rollRarity, getStats, getSpecies, getRarity, catchChance, uid, pick, randInt,
+  RARITIES, RARITY_ORDER, STAT_LABELS, STARTER_SPECIES, STARTER_LEVEL,
+  createWild, rollRarity, getStats, getSpecies, getRarity, catchChance, uid, pick, randInt, wildLevelRange,
+  BAIT_MIN_CHANCE,
 } from './data.js';
 import {
-  state, loadState, bus, DOCK_MAX, COLLECTION_MAX, FEED_COST, FEED_ENERGY, FEED_XP, FEED_BOND, BATTLE_ENERGY,
-  FEEDS_TO_PUPATE, CHRYSALIS_MS, FEED_LEAVES_COST, LEAVES_CAP, LEAVES_REGEN_MS, GRAPHICS_MODES,
+  DIMENSION_LEVEL_STEP, MAX_CRITTER_LEVEL, clampDimension, dimensionIcon,
+  dimensionName, dimensionTheme, unlockLevelForDimension,
+} from './dimensions.js';
+import {
+  state, playerName, bus, DOCK_MAX, COLLECTION_MAX, FEED_COST, FEED_ENERGY, FEED_BOND, BATTLE_ENERGY,
+  GOLDEN_NECTAR_BOND, BAIT_START,
+  FEEDS_TO_PUPATE, CHRYSALIS_MS, FEED_LEAVES_COST, LEAVES_CAP, LEAVES_REGEN_MS, GRAPHICS_MODES, PLAYER_NAME_MAX,
   getDock, getReserve, getCompanion, getButterfly, markSeen, addCaught, addWildCaterpillar,
-  addFoundChrysalis, releaseButterfly, giftFromFriend,
-  feedButterfly, feedCaterpillar, regenLeaves, processEmergence, getNurseryItem, nurseryCounts,
+  addFoundChrysalis, releaseButterfly, giftFromFriend, tradeCritters, addTradeReturn, dismissTradeReturn,
+  feedButterfly, feedGoldenNectar, feedCaterpillar, regenLeaves, processEmergence, getNurseryItem, nurseryCounts,
   toggleDock, toggleCompanion, spendBattleEnergy, discoveredCount, seenCount, resetGame, setSound,
-  setGraphicsMode, xpInfo,
+  setGraphicsMode, xpInfo, canChooseStarter, grantStarterButterfly, goldenNectarXp, feedXp, spendBait,
+  loadLastPlayer, lookupPlayer, selectPlayer, cleanPlayerName,
+  travelToDimension, highestOwnedLevel,
 } from './state.js';
 import {
   renderPortrait, renderCaterpillarPortrait, renderChrysalisPortrait, PortraitLoop, raritySparkleCss,
 } from './art.js';
 import { sfx } from './audio.js';
 import { Battle } from './battle.js';
+import {
+  encodeDuelChallenge, decodeDuelChallenge, buildDuelLink, cleanDuelName, escapeHtml,
+} from './duelLinks.js';
+import {
+  encodeTradeOffer, encodeTradeReturn, decodeTradeCode, buildTradeLink, sameTradeKeeper, tradeCritterMatches,
+} from './tradeLinks.js';
+import { LiveTransport, normalizeLiveCode, COOP_ROOM_PREFIX } from './liveDuel.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -36,7 +51,7 @@ const FRIEND_META = {
   bee: { name: 'Honeybee', emoji: '🐝', sub: 'Pollinator', action: 'Say hello' },
   dragonfly: { name: 'Dragonfly', emoji: '🐉', sub: 'Pond acrobat', action: 'Say hello' },
 };
-const STAT_MAX = { hp: 680, atk: 420, def: 340, spd: 360 };
+const STAT_MAX = { hp: 680, atk: 420, def: 340, spd: 360, evasion: 360 };
 const FEED_BOND_DISPLAY = FEED_BOND;
 const GUIDE_HINTS = {
   common: 'Likely near the meadow entrance.',
@@ -63,13 +78,105 @@ let emergenceQueue = [];
 let helpResetArmed = false;
 let lastMapDraw = 0;
 let tickerHandle = null;
+let selectedStarterId = STARTER_SPECIES[0]?.id || null;
+let starterNeeded = true;
+let playerPreview = { ok: false, name: '', exists: false, migrated: false, needsStarter: true };
+let dimensionAlert = false;
+let pendingDuelChallenge = null;
+let pendingDuelError = false;
+let pendingTradeLink = null;
+let pendingTradeError = false;
+let liveSession = null;
+// Meadow Visits (live co-op): one guest can hang out in a host's meadow.
+let coop = null;
+let coopVisitDimension = null;
+let coopMoveTimer = null;
+let coopError = '';
 const els = {};
 
 // ===========================================================================
 // Boot
 // ===========================================================================
+function clearDuelLinkFromAddress() {
+  try {
+    const url = new URL(location.href);
+    url.searchParams.delete('duel');
+    url.hash = '';
+    history.replaceState(null, '', `${url.pathname}${url.search}`);
+  } catch (err) { /* ignore malformed URLs */ }
+}
+
+function consumeDuelLinkFromLocation() {
+  try {
+    const rawDuel = location.hash || location.search || '';
+    if (!/[#?&]duel=/.test(rawDuel)) return false;
+    const decoded = decodeDuelChallenge(rawDuel);
+    if (!decoded) {
+      clearDuelLinkFromAddress();
+      pendingDuelError = true;
+      if (started) {
+        pendingDuelError = false;
+        showToast('That Friend Duel link was incomplete or damaged.', 'warn', '⚔️');
+      }
+      return true;
+    }
+    if (started && !activeModal && !activeBattle) {
+      clearDuelLinkFromAddress();
+      showToast(`Friend Duel challenge from ${decoded.name || 'A friend'}!`, 'gold', '⚔️');
+      openDuelModal('challenge', decoded);
+    } else {
+      // Keep the #duel=... address on the title screen so a refresh still works.
+      pendingDuelChallenge = decoded;
+    }
+    return true;
+  } catch (err) {
+    return false;
+  }
+}
+
+function clearTradeLinkFromAddress() {
+  try {
+    const url = new URL(location.href);
+    url.searchParams.delete('trade');
+    url.hash = '';
+    history.replaceState(null, '', `${url.pathname}${url.search}`);
+  } catch (err) { /* ignore malformed URLs */ }
+}
+
+function consumeTradeLinkFromLocation() {
+  try {
+    const rawTrade = location.hash || location.search || '';
+    if (!/[#?&]trade=/.test(rawTrade)) return false;
+    const decoded = decodeTradeCode(rawTrade);
+    if (!decoded) {
+      clearTradeLinkFromAddress();
+      pendingTradeError = true;
+      if (started) {
+        pendingTradeError = false;
+        showToast('That Friend Trade link was incomplete or damaged.', 'warn', '🔁');
+      }
+      return true;
+    }
+    if (started && !activeModal && !activeBattle) {
+      clearTradeLinkFromAddress();
+      showToast(`Friend Trade ${decoded.kind === 'return' ? 'completion' : 'offer'} from ${decoded.name || 'a friend'}!`, 'gold', '🔁');
+      openTradeModal('incoming', decoded);
+    } else {
+      // Keep the #trade=... address on the title screen so a refresh still works.
+      pendingTradeLink = decoded;
+    }
+    return true;
+  } catch (err) {
+    return false;
+  }
+}
+
 function init() {
-  loadState();
+  const lastPlayer = loadLastPlayer();
+  // Friend links arrive as #duel=... / #trade=... (or ?duel=/?trade=) — hold
+  // decoded payloads for after the keeper enters, then clean the address bar.
+  consumeDuelLinkFromLocation();
+  consumeTradeLinkFromLocation();
   sfx.setEnabled(state.sound);
   Object.assign(els, {
     hud: $('#hud'), minimap: $('#minimap'), hints: $('#control-hints'), dock: $('#dock'),
@@ -77,7 +184,15 @@ function init() {
     popover: $('#bf-popover'), prompt: $('#approach-prompt'), modalRoot: $('#modal-root'),
     battleRoot: $('#battle-root'), toastStack: $('#toast-stack'), mapCanvas: $('#minimap-canvas'),
     startScreen: $('#start-screen'), soundOn: $('#sound-on-icon'), soundOff: $('#sound-off-icon'),
+    starterPicker: $('#starter-picker'), playerForm: $('#player-form'),
+    playerName: $('#player-name'), playerStatus: $('#player-status'),
+    dimensionBtn: $('#dimension-btn'), dimensionIcon: $('#dimension-icon'), dimensionLabel: $('#dimension-label'),
+    coopPill: $('#coop-pill'), coopPillText: $('#coop-pill-text'),
   });
+  if (els.playerName) {
+    els.playerName.maxLength = PLAYER_NAME_MAX;
+    els.playerName.value = lastPlayer.name || '';
+  }
 
   world = new MeadowWorld($('#scene-container'), {
     onWildApproach: (id) => { if (started && !activeModal && !activeBattle) openEncounter(id); },
@@ -95,12 +210,14 @@ function init() {
   world.start();
   world.setAttract(true);
   world.setInputEnabled(false);
+  applyDimensionTheme();
   if (getCompanion()) world.setCompanion(getCompanion());
 
   spawnInitialWilds();
   spawnInitialCaterpillars();
   spawnInitialPupae();
   bindStaticEvents();
+  refreshPlayerPreview();
   updateHUD();
   renderDock();
   updateSoundUI();
@@ -111,9 +228,20 @@ function init() {
     window.__ff = {
       world, openEncounter, openAviary, openHelp, showToast, pickupCaterpillar, onTickerTick,
       collectHiddenPupa, greetFriend, releaseButterfly, noteWildRemoved, noteCaterpillarRemoved, notePupaRemoved, manageWildlife,
+      openDimensions, renderDimensions, applyDimensionTheme, resetWildPopulation, travelToDimension,
+      openDuelModal, renderDuelModal, startFriendlyDuel, startLiveHost, startLiveJoin,
+      openCoopModal, renderCoopModal, startCoopHost, startCoopJoin, endCoop,
+      get coop() { return coop; }, get coopVisitDimension() { return coopVisitDimension; }, get coopError() { return coopError; },
+      get liveSession() { return liveSession; },
+      openTradeModal, renderTradeModal,
+      get pendingDuelChallenge() { return pendingDuelChallenge; },
+      get pendingTradeLink() { return pendingTradeLink; },
+      get dimensionAlert() { return dimensionAlert; },
       get state() { return state; }, get modal() { return activeModal; }, get battle() { return activeBattle; },
       get emergenceQueue() { return emergenceQueue; }, flushEmergenceCelebrations,
       get respawnInfo() { return { nextWildSpawnAt, nextCatSpawnAt, nextPupaSpawnAt }; },
+      get playerName() { return playerName; }, get playerPreview() { return playerPreview; },
+      get started() { return started; },
     };
   }
 }
@@ -129,6 +257,7 @@ function speciesOfRarity(rarity) {
 
 function spawnInitialWilds() {
   // 22 wild adults: all 5 common, 5/6 uncommon, 4/5 rare, 3/5 epic and all 4 legends.
+  const worldDim = sceneDimension();
   const plan = [
     // common
     { sp: 'cabbage-white' }, { sp: 'orange-sulphur' }, { sp: 'meadow-brown' }, { sp: 'white-ermine' }, { sp: 'common-quaker' }, { sp: 'cabbage-white' },
@@ -142,14 +271,14 @@ function spawnInitialWilds() {
     { sp: 'kaiser-i-hind', preferPond: true }, { sp: 'queen-alexandra' }, { sp: 'atlas-moth', preferPond: true }, { sp: 'white-witch' },
   ];
   for (const item of plan) {
-    const wild = createWild(item.sp);
+    const wild = createWild(item.sp, { dimension: worldDim });
     world.spawnWild(wild, { preferPond: item.preferPond });
   }
 }
 
 function createWildCaterpillar(speciesId) {
   const sp = SPECIES_BY_ID[speciesId];
-  return { id: uid('c'), speciesId: sp.id, rarity: sp.rarity, seed: randInt(1, 9999999) };
+  return { id: uid('c'), speciesId: sp.id, rarity: sp.rarity, seed: randInt(1, 9999999), dimension: sceneDimension() };
 }
 
 function spawnInitialCaterpillars() {
@@ -163,7 +292,7 @@ function spawnInitialCaterpillars() {
 // ---- hidden chrysalises -----------------------------------------------------
 function createHiddenPupa(speciesId) {
   const sp = SPECIES_BY_ID[speciesId];
-  return { id: uid('p'), speciesId: sp.id, rarity: sp.rarity, seed: randInt(1, 9999999) };
+  return { id: uid('p'), speciesId: sp.id, rarity: sp.rarity, seed: randInt(1, 9999999), dimension: sceneDimension() };
 }
 
 function spawnInitialPupae() {
@@ -232,7 +361,7 @@ function manageWildlife(now = performance.now()) {
     if (!Number.isFinite(nextWildSpawnAt) || nextWildSpawnAt < now - 6000) nextWildSpawnAt = now + 1000;
     if (now >= nextWildSpawnAt) {
       const sp = pick(speciesOfRarity(rollRarity()));
-      world.spawnWild(createWild(sp.id), { fresh: true, awayFrom: { ...away, minDist: 11 } });
+      world.spawnWild(createWild(sp.id, { dimension: sceneDimension() }), { fresh: true, awayFrom: { ...away, minDist: 11 } });
       nextWildSpawnAt = now + 1400 + Math.random() * 2100;
     }
   }
@@ -300,8 +429,40 @@ function updateSoundUI() {
   $('#sound-btn').title = state.sound ? 'Sound on — click to mute' : 'Sound off — click to unmute';
 }
 
+function applyDimensionTheme() {
+  const dim = sceneDimension();
+  const theme = dimensionTheme(dim);
+  world?.setDimensionTheme?.(theme);
+  const root = document.documentElement;
+  root.style.setProperty('--dim-accent', theme.accent);
+  root.style.setProperty('--dim-accent-deep', theme.accentDeep);
+  root.style.setProperty('--dim-accent-soft', theme.accentSoft);
+  root.style.setProperty('--dim-accent-glow', theme.accentGlow);
+  root.style.setProperty('--dim-brand-a', theme.brandA);
+  root.style.setProperty('--dim-brand-b', theme.brandB);
+  root.style.setProperty('--dim-vignette', theme.vignette);
+  root.style.setProperty('--dim-vignette-edge', theme.vignetteEdge);
+  if (document.body) document.body.dataset.dimension = String(dim);
+}
+
+function formatLevelCap(level = MAX_CRITTER_LEVEL) {
+  return Number.isFinite(level) ? `Lv. ${level}` : '∞';
+}
+
+/** The dimension currently drawn around the player (host's while visiting). */
+function sceneDimension() {
+  return coopVisitDimension != null ? clampDimension(coopVisitDimension) : clampDimension(state.dimension || 1);
+}
+
 function updateHUD() {
   $('#nectar-count').textContent = state.nectar;
+  const goldenEl = $('#golden-nectar-count');
+  if (goldenEl) goldenEl.textContent = state.goldenNectar;
+  const nectarPill = $('#nectar-pill');
+  if (nectarPill) {
+    const goldenXp = goldenNectarXp(state.dimension || 1);
+    nectarPill.title = `Nectar ${state.nectar} — earned in encounters and duels, spent feeding butterflies. Golden Nectar ${state.goldenNectar} — honeybees and dragonflies gift it; in Dimension ${clampDimension(state.dimension || 1)} one drop grants +${goldenXp} XP and +${GOLDEN_NECTAR_BOND} bond.`;
+  }
   $('#caught-count').textContent = state.collection.length;
   const capEl = $('#collection-cap');
   if (capEl) capEl.textContent = ` / ${COLLECTION_MAX}`;
@@ -317,6 +478,25 @@ function updateHUD() {
     nBtn.title = `Open the nursery — ${nc.caterpillars} caterpillars, ${nc.chrysalises} chrysalises/cocoons, ${state.leaves} leaves`;
     nBtn.classList.toggle('has-chrysalis', nc.chrysalises > 0);
   }
+  const dim = sceneDimension();
+  const dimTheme = dimensionTheme(dim);
+  if (els.dimensionLabel) els.dimensionLabel.textContent = String(dim);
+  if (els.dimensionIcon) els.dimensionIcon.textContent = dimTheme.icon;
+  if (els.dimensionBtn) {
+    const [lo] = wildLevelRange('common', dim);
+    const [, hi] = wildLevelRange('legendary', dim);
+    const visiting = coop?.connected && coop.role === 'guest' && coop.remote?.name ? ` · Visiting ${coop.remote.name}'s meadow` : '';
+    els.dimensionBtn.title = `Dimension ${dim} — ${dimTheme.name} · wild critters Lv. ${lo}–${hi} · Golden Nectar +${goldenNectarXp(state.dimension)} XP (20% more each new dimension) · level cap ${formatLevelCap()}${visiting}. ${state.unlockedDimension > 1 ? `${state.unlockedDimension} dimensions unlocked — click to travel.` : `Reach Lv. ${DIMENSION_LEVEL_STEP} with any critter to unlock Dimension 2.`}`;
+    els.dimensionBtn.classList.toggle('is-new', dimensionAlert);
+    els.dimensionBtn.setAttribute('aria-label', `Dimension ${dim}: ${dimTheme.name}. Open dimensions`);
+  }
+  const returnCount = Array.isArray(state.tradeReturns) ? state.tradeReturns.length : 0;
+  $$('[data-open-trade]').forEach((b) => {
+    b.title = returnCount
+      ? `Friend Trades — ${returnCount} return code${returnCount === 1 ? '' : 's'} waiting to send`
+      : 'Friend Trades — swap critters with friends';
+  });
+  syncCoopUI();
   updateSoundUI();
   updateDockOffset();
 }
@@ -430,8 +610,16 @@ function renderPopover() {
   const full = bf.energy >= 100;
   const noNectar = state.nectar < FEED_COST;
   const feedDisabled = full || noNectar;
+  const goldenCount = state.goldenNectar;
+  const goldenXp = goldenNectarXp(state.dimension);
+  const goldenDisabled = goldenCount <= 0;
+  const goldenTitle = goldenCount <= 0
+    ? 'No Golden Nectar — greet honeybees or dragonflies in the meadow to collect some'
+    : `Grants +${goldenXp} XP and +${GOLDEN_NECTAR_BOND} bond — no regular nectar or energy needed`;
+  const goldenLabel = `✨ Golden Nectar <span style="opacity:.65">· +${goldenXp} XP · ${goldenCount} left</span>`;
+  const feedXpNow = feedXp(state.dimension);
   const feedLabel = full ? 'Full of nectar' : `🍯 Feed Nectar <span style="opacity:.65">· ${FEED_COST}</span>`;
-  const feedTitle = full ? 'Already full of energy' : noNectar ? 'Not enough nectar — win a duel or catch a wild critter first' : 'Restores 30 energy, +16 XP and +5 bond';
+  const feedTitle = full ? 'Already full of energy' : noNectar ? 'Not enough nectar — win a duel or catch a wild critter first' : `Restores 30 energy, +${feedXpNow} XP and +5 bond`;
   const setOutIcon = sp.kind === 'snail' ? '🐌' : sp.kind === 'dragonfly' ? '🪰' : sp.kind === 'bee' ? '🐝' : '🦋';
   const besideLine = sp.kind === 'snail'
     ? 'Crawling beside you in the meadow — and first in line for duels.'
@@ -461,14 +649,16 @@ function renderPopover() {
       <div class="pop-stat"><small>${STAT_LABELS.atk}</small><strong>${stats.atk}</strong></div>
       <div class="pop-stat"><small>${STAT_LABELS.def}</small><strong>${stats.def}</strong></div>
       <div class="pop-stat"><small>${STAT_LABELS.spd}</small><strong>${stats.spd}</strong></div>
+      <div class="pop-stat"><small>${STAT_LABELS.evasion}</small><strong>${stats.evasion}</strong></div>
     </div>
     <div class="pop-actions">
       <button class="btn btn-gold btn-feed" type="button" data-pop-action="feed" ${feedDisabled ? 'disabled' : ''} title="${feedTitle}">${feedLabel}</button>
+      <button class="btn btn-golden pop-golden" type="button" data-pop-action="golden-feed" ${goldenDisabled ? 'disabled' : ''} title="${goldenTitle}">${goldenLabel}</button>
       <button class="btn btn-primary" type="button" data-pop-action="companion">${isOut ? '🏡 Call Back' : `${setOutIcon} Set Out`}</button>
       <button class="btn btn-ghost" type="button" data-pop-action="dock">To Aviary</button>
       <button class="btn btn-release pop-release" type="button" data-pop-action="release" title="Set ${sp.name} free to make room in the 100-critter collection">🕊️ Release</button>
     </div>
-    <p class="pop-note">${isOut ? besideLine : `Dueling costs ${BATTLE_ENERGY} energy. Feed with nectar to restore ${FEED_ENERGY} energy, +${FEED_XP} XP and +${FEED_BOND} bond.`} Collection ${state.collection.length}/${COLLECTION_MAX}.</p>`;
+    <p class="pop-note">${isOut ? besideLine : `Dueling costs ${BATTLE_ENERGY} energy. Feed with nectar to restore ${FEED_ENERGY} energy, +${feedXpNow} XP and +${FEED_BOND} bond.`} Golden Nectar from honeybees and dragonflies grants +${goldenXp} XP here (20% more each new dimension — +${goldenNectarXp(1)} in D1, +${goldenNectarXp(2)} in D2, +${goldenNectarXp(3)} in D3, ...). No level cap (${formatLevelCap()}). Collection ${state.collection.length}/${COLLECTION_MAX}.</p>`;
   const c = $('#pop-canvas', els.popover);
   if (c) renderPortrait(c, bf, { fill: 0.92, offsetY: -2, sparkles: rarity.sparkle > 0 ? rarity.sparkle * 4 : 0, time: 1.15 });
 }
@@ -514,6 +704,22 @@ function handlePopAction(action, id, btn = null) {
     }
     const bar = $('.bar-fill.energy', els.popover);
     bar?.parentElement?.classList.add('pop-feed-flash');
+    return;
+  }
+  if (action === 'golden-feed') {
+    const res = feedGoldenNectar(id);
+    if (!res.ok) {
+      if (res.reason === 'none') showToast('No Golden Nectar! Greet honeybees or dragonflies in the meadow to collect some.', 'warn', '✨');
+      return;
+    }
+    sfx.feed();
+    showToast(`Golden Nectar: +${res.xpGain} XP · +${res.bondGain} bond`, 'good', '✨');
+    if (res.levelUps > 0) {
+      sfx.levelUp();
+      showToast(`Level up! ${sp.name} reached Lv. ${res.newLevel}.`, 'gold', '✨');
+    }
+    const xpBar = $('.bar-fill.xp', els.popover);
+    xpBar?.parentElement?.classList.add('pop-feed-flash');
     return;
   }
   if (action === 'companion') {
@@ -653,16 +859,19 @@ function pickupCaterpillar(catId) {
 function showCaterpillarResult(item) {
   const sp = SPECIES_BY_ID[item.speciesId], rarity = RARITIES[sp.rarity];
   const pupa = sp.kind === 'moth' ? 'cocoon' : 'chrysalis';
+  const itemDim = clampDimension(item.dimension ?? 1);
+  const [lo, hi] = wildLevelRange(sp.rarity, itemDim);
   els.modalRoot.innerHTML = `
     <div class="modal-backdrop" data-backdrop>
       <div class="modal result-modal rarity-${sp.rarity}" role="dialog" aria-modal="true" aria-label="Caterpillar collected">
         <div class="result-badge">🐛 Caterpillar collected</div>
         <canvas class="result-portrait cat-result" id="cat-result-portrait"></canvas>
         <h2>${sp.name} caterpillar</h2>
-        <p>A wiggly little ${sp.name} caterpillar! It's munching on <b>${sp.host}</b>. Take it to the Nursery and feed it leaves — after ${FEEDS_TO_PUPATE} meals it will form a ${pupa}, then emerge on its own as a ${sp.kind} at a random level.</p>
+        <p>A wiggly little ${sp.name} caterpillar! It's munching on <b>${sp.host}</b>. Take it to the Nursery and feed it leaves — after ${FEEDS_TO_PUPATE} meals it will form a ${pupa}, then emerge on its own as a ${sp.kind} at a random level (Lv. ${lo}–${hi} in Dimension ${itemDim}).</p>
         <div class="result-chips">
           <span class="result-chip">${rarity.name}</span>
           <span class="result-chip">Adult form<b>${KIND_LABEL[sp.kind]}</b></span>
+          <span class="result-chip">Emerges at<b>Lv. ${lo}–${hi}</b></span>
           <span class="result-chip">Host plant<b>${sp.host}</b></span>
           <span class="result-chip">Meals to pupate<b>${FEEDS_TO_PUPATE}</b></span>
         </div>
@@ -715,6 +924,8 @@ function showPupaResult(item, spotType) {
   const secs = Math.max(1, Math.ceil((item.readyAt - Date.now()) / 1000));
   const full = state.collection.length >= COLLECTION_MAX;
   const spotLabel = { plant: 'a leafy nook', flower: 'a flower drift', tree: 'a tree' }[spotType] || 'a plant';
+  const itemDim = clampDimension(item.dimension ?? 1);
+  const [lo, hi] = wildLevelRange(sp.rarity, itemDim);
   els.modalRoot.innerHTML = `
     <div class="modal-backdrop" data-backdrop>
       <div class="modal result-modal rarity-${sp.rarity}" role="dialog" aria-modal="true" aria-label="Hidden chrysalis found">
@@ -727,7 +938,7 @@ function showPupaResult(item, spotType) {
         <div class="result-chips">
           <span class="result-chip">${sp.kind === 'moth' ? 'Moth cocoon' : 'Butterfly chrysalis'}</span>
           <span class="result-chip">${rarity.name}</span>
-          <span class="result-chip">Emerges at<b>Lv. ${rarity.levels[0]}–${rarity.levels[1]}</b></span>
+          <span class="result-chip">Emerges at<b>Lv. ${lo}–${hi}</b></span>
           <span class="result-chip">Host plant<b>${sp.host}</b></span>
         </div>
         <div class="result-actions">
@@ -770,11 +981,13 @@ function greetFriend(friendId) {
   const bits = [];
   if (gift.given.nectar) bits.push(`+${gift.given.nectar} nectar`);
   if (gift.given.leaves) bits.push(`+${gift.given.leaves} ${gift.given.leaves === 1 ? 'leaf' : 'leaves'}`);
+  if (gift.given.goldenNectar) bits.push(`+${gift.given.goldenNectar} Golden Nectar ✨`);
+  if (gift.given.bait) bits.push(`+${gift.given.bait} Sweet Bait 🍬`);
   sfx.greet(f.kind);
   let line;
-  if (f.kind === 'bee') line = bits.length ? `The honeybee shares a drop of honeydew! ${bits.join(' · ')}` : 'The honeybee buzzes a happy thank-you!';
-  else if (f.kind === 'snail') line = bits.length ? `The snail nudges a fresh leaf your way! ${bits.join(' · ')}` : 'The snail wiggles its eyestalks happily!';
-  else line = bits.length ? `The dragonfly zips a joyful loop and leaves a gift! ${bits.join(' · ')}` : 'The dragonfly zips a joyful loop around you!';
+  if (f.kind === 'bee') line = bits.length ? `The honeybee shares a drop of golden nectar! ${bits.join(' · ')}` : 'The honeybee buzzes a happy thank-you!';
+  else if (f.kind === 'snail') line = bits.length ? `The snail nudges a fresh leaf and a pinch of sweet bait your way! ${bits.join(' · ')}` : 'The snail wiggles its eyestalks happily!';
+  else line = bits.length ? `The dragonfly zips a joyful loop and leaves nectar, a leaf and a drop of Golden Nectar! ${bits.join(' · ')}` : 'The dragonfly zips a joyful loop around you!';
   showToast(line, 'good', meta.emoji);
 }
 
@@ -845,14 +1058,26 @@ function renderEncounter() {
   stopActiveLoop();
   const sp = getSpecies(wild), rarity = getRarity(wild);
   const stats = wild.stats || getStats(wild);
-  const chance = encounterUnlocked(wild);
-  const baseChance = catchChance(wild, false);
   const calmed = wild.calmed;
+  const baited = Boolean(wild.baited);
+  const chance = encounterUnlocked(wild);
+  const baseChance = catchChance(wild, false, false);
+  const preBaitChance = catchChance(wild, calmed, false);
+  const baitChance = catchChance(wild, calmed, true);
+  const baitCount = state.bait;
+  const baitDisabled = baited || baitCount <= 0 || state.collection.length >= COLLECTION_MAX;
+  const baitTitle = baited
+    ? 'Sweet Bait is already working'
+    : baitCount <= 0
+      ? 'No Sweet Bait — greet garden snails in the meadow to collect more'
+      : state.collection.length >= COLLECTION_MAX
+        ? `Collection full (${state.collection.length}/${COLLECTION_MAX}) — release a critter to make room`
+        : `Scatter Sweet Bait to raise catch chance to ${Math.round(baitChance * 100)}% without needing a duel win`;
   const dock = getDock();
   const atCap = state.collection.length >= COLLECTION_MAX;
   const m = activeModal;
 
-  const statsHTML = ['hp', 'atk', 'def', 'spd'].map((key) => `
+  const statsHTML = ['hp', 'atk', 'def', 'spd', 'evasion'].map((key) => `
     <div class="stat-card"><small>${STAT_LABELS[key]}</small><strong>${stats[key]}</strong><div class="stat-bar"><span style="width:${statPct(key, stats[key])}%"></span></div></div>`).join('');
 
   let panelHTML;
@@ -882,7 +1107,9 @@ function renderEncounter() {
         ${listHTML}
       </div>`;
   } else {
+    const baitHTML = baited ? '' : `<button class="btn btn-baited bait-btn" id="enc-bait-btn" type="button" ${baitDisabled ? 'disabled' : ''} title="${baitTitle}"><span>🍬 Scatter Sweet Bait</span><span class="btn-sub">${baitCount > 0 ? `${Math.round(preBaitChance * 100)}% → ${Math.round(baitChance * 100)}% · ${baitCount} left` : 'none left — garden snails share more'}</span></button>`;
     panelHTML = `
+      ${baitHTML}
       <div class="encounter-actions">
         <button class="btn btn-gold btn-catch" id="enc-catch-btn" type="button" ${atCap ? 'disabled' : ''}><span>${sp.art.icon} Catch</span><span class="btn-sub">${atCap ? `Collection full (${COLLECTION_MAX}/${COLLECTION_MAX})` : `${Math.round(chance * 100)}% chance`}</span></button>
         <button class="btn btn-secondary" id="enc-sendout-btn" type="button"><span>⚔️ Send Out</span><span class="btn-sub">duel with your dock</span></button>
@@ -896,7 +1123,7 @@ function renderEncounter() {
         <button class="modal-close" type="button" aria-label="Leave encounter" data-close-modal>×</button>
         <div class="encounter-art">
           <div class="art-caption">Wild ${KIND_LABEL[sp.kind].toLowerCase()} encounter</div>
-          <div class="art-hint">${calmed ? '<span class="calmed-pill">✦ Calmed</span>' : 'New arrival'}</div>
+          <div class="art-hint">${calmed || baited ? `${calmed ? '<span class="calmed-pill">✦ Calmed</span>' : ''}${baited ? '<span class="baited-pill">🍬 Baited</span>' : ''}` : 'New arrival'}</div>
           <div class="net-swoosh" aria-hidden="true"></div>
           <canvas id="encounter-portrait"></canvas>
           <div class="art-badges">
@@ -905,7 +1132,7 @@ function renderEncounter() {
           </div>
         </div>
         <div class="encounter-info">
-          <div class="eyebrow">A wild ${KIND_LABEL[sp.kind].toLowerCase()} appears · ${rarity.name}</div>
+          <div class="eyebrow">A wild ${KIND_LABEL[sp.kind].toLowerCase()} appears · ${rarity.name}${(wild.dimension || state.dimension) > 1 ? ` · Dimension ${wild.dimension || state.dimension}` : ''}</div>
           <h2>${sp.name}<span class="latin">${sp.latin}</span></h2>
           <p class="desc">${sp.desc}</p>
           <div class="fact-line"><span class="fact-star">✦</span><span>${sp.fact}</span></div>
@@ -913,8 +1140,8 @@ function renderEncounter() {
           <div class="catch-box">
             <span class="catch-ico">${sp.art.icon}</span>
             <div class="catch-copy">
-              <strong>Catch chance ${calmed ? '<span class="calmed-pill">✦ Calmed bonus</span>' : ''}</strong>
-              <small>${atCap ? `Collection full (${state.collection.length}/${COLLECTION_MAX}) — release a critter from the Aviary to make room. You can still Send Out a fighter to duel it!` : (calmed ? `Calmed specimens are off guard: ${Math.round(baseChance * 100)}% → ${Math.round(chance * 100)}%.` : `Rarer ${KIND_LABEL[sp.kind].toLowerCase()} specimens are harder to catch. Win a duel to calm it and boost the odds.`)}</small>
+              <strong>Catch chance ${calmed ? '<span class="calmed-pill">✦ Calmed bonus</span>' : ''}${baited ? '<span class="baited-pill">🍬 Baited bonus</span>' : ''}</strong>
+              <small>${atCap ? `Collection full (${state.collection.length}/${COLLECTION_MAX}) — release a critter from the Aviary to make room. You can still Send Out a fighter to duel it!` : baited ? `Sweet Bait is working! Catch chance ${Math.round(preBaitChance * 100)}% → ${Math.round(chance * 100)}%.` : calmed ? `Calmed specimens are off guard: ${Math.round(baseChance * 100)}% → ${Math.round(chance * 100)}%.` : `Rarer ${KIND_LABEL[sp.kind].toLowerCase()} specimens are harder to catch. Win a duel to calm it, or scatter 🍬 Sweet Bait to make it much easier (${baitCount} left).`}</small>
             </div>
             <span class="catch-pct">${Math.round(chance * 100)}%</span>
           </div>
@@ -943,6 +1170,7 @@ function renderEncounter() {
   $('[data-close-modal]', modal)?.addEventListener('click', () => closeModal());
   backdrop.addEventListener('click', (e) => { if (e.target === backdrop) leaveEncounter(); });
   $('#enc-leave-btn', modal)?.addEventListener('click', () => leaveEncounter());
+  $('#enc-bait-btn', modal)?.addEventListener('click', onBaitAttempt);
   $('#enc-catch-btn', modal)?.addEventListener('click', onCatchAttempt);
   $('#enc-sendout-btn', modal)?.addEventListener('click', () => {
     if (activeModal?.type !== 'encounter') return;
@@ -965,6 +1193,31 @@ function leaveEncounter() {
   if (!activeModal || activeModal.type !== 'encounter') return;
   sfx.close();
   closeModal();
+}
+
+function onBaitAttempt() {
+  const m = activeModal;
+  if (!m || m.type !== 'encounter' || m.catching) return;
+  const wild = currentEncounterWild();
+  if (!wild || wild.baited) return;
+  if (state.collection.length >= COLLECTION_MAX) {
+    sfx.click();
+    showToast(`Collection full (${state.collection.length}/${COLLECTION_MAX}) — release a critter from the Aviary first.`, 'warn', '🪹');
+    return;
+  }
+  const before = catchChance(wild, wild.calmed, false);
+  const res = spendBait();
+  if (!res.ok) {
+    sfx.click();
+    showToast('No Sweet Bait! Greet garden snails in the meadow to collect more.', 'warn', '🍬');
+    renderEncounter();
+    return;
+  }
+  wild.baited = true;
+  const after = catchChance(wild, wild.calmed);
+  sfx.click();
+  showToast(`Sweet Bait scattered! Catch chance ${Math.round(before * 100)}% → ${Math.round(after * 100)}%.`, 'good', '🍬');
+  renderEncounter();
 }
 
 function onCatchAttempt() {
@@ -1094,7 +1347,7 @@ function showCatchResult(wild, res, success) {
         <div class="result-badge fail">So close</div>
         <canvas class="result-portrait" id="result-portrait"></canvas>
         <h2>It slipped the net!</h2>
-        <p>${escapedLine} Rarer specimens wriggle free more often — try calming the next one in a duel first. Its catch chance was ${Math.round(catchChance(wild, wild.calmed) * 100)}%.</p>
+        <p>${escapedLine} Rarer specimens wriggle free more often — try calming the next one in a duel or scattering Sweet Bait first. Its catch chance was ${Math.round(catchChance(wild, wild.calmed) * 100)}%.</p>
         <div class="result-actions">
           <button class="btn btn-primary" type="button" data-close-modal>Keep exploring</button>
         </div>
@@ -1167,6 +1420,19 @@ function startBattleFromEncounter(bfId) {
 // ===========================================================================
 function closeModal(silent = false) {
   stopActiveLoop();
+  if (activeModal?.type === 'duel' && activeModal.live?.session) {
+    const session = activeModal.live.session;
+    if (liveSession === session) liveSession = null;
+    session.destroy();
+    activeModal.live = null;
+  }
+  if (activeModal?.type === 'coop' && coop && !coop.connected) {
+    const session = coop.session;
+    coop = null;
+    coopError = '';
+    try { session?.destroy(); } catch (err) { /* ignore */ }
+    syncCoopUI();
+  }
   activeModal = null;
   els.modalRoot.innerHTML = '';
   hidePrompt();
@@ -1177,6 +1443,1614 @@ function closeModal(silent = false) {
     if (started && !els.modalRoot.innerHTML) world.setInputEnabled(true);
   }
   if (!silent) setTimeout(flushEmergenceCelebrations, 320);
+}
+
+// ===========================================================================
+// Endless dimensions
+// ===========================================================================
+function openDimensions() {
+  if (!started || activeModal || activeBattle) return;
+  if (coop?.connected && coop.role === 'guest') {
+    sfx.click();
+    showToast(`You're visiting ${coop.remote?.name || 'a friend'}'s meadow — leave the visit first to travel your own dimensions.`, 'warn', '🌍');
+    return;
+  }
+  closePopover(true);
+  hidePrompt();
+  world.setInputEnabled(false);
+  world.pause();
+  sfx.open();
+  dimensionAlert = false;
+  activeModal = { type: 'dimensions', loop: null };
+  renderDimensions();
+}
+
+function dimensionCardHTML(dim) {
+  const theme = dimensionTheme(dim);
+  const unlocked = dim <= state.unlockedDimension;
+  const isCurrent = dim === state.dimension;
+  const [lo] = wildLevelRange('common', dim);
+  const [, hi] = wildLevelRange('legendary', dim);
+  const unlockLv = unlockLevelForDimension(dim);
+  const highest = highestOwnedLevel();
+  const progress = unlocked ? 100 : Math.min(100, Math.round((highest / Math.max(1, unlockLv)) * 100));
+  let action;
+  if (isCurrent) action = '<span class="dimension-here">You are here</span>';
+  else if (unlocked) action = `<button class="btn btn-primary dimension-travel" type="button" data-travel="${dim}">Travel</button>`;
+  else action = `<span class="dimension-lock">🔒 Reach Lv. ${unlockLv} with any critter</span>`;
+  return `<article class="dimension-card${isCurrent ? ' current' : ''}${unlocked ? '' : ' locked'}" style="--card-accent:${theme.accent};--card-deep:${theme.accentDeep};--card-soft:${theme.accentSoft};--card-glow:${theme.accentGlow};--card-swatch:${theme.swatch}">
+    <div class="dimension-swatch" aria-hidden="true"><span>${theme.icon}</span></div>
+    <div class="dimension-info">
+      <div class="dimension-eyebrow">Dimension ${dim}${unlocked ? '' : ' · Locked'}</div>
+      <h3>${theme.name}</h3>
+      <p>${theme.blurb}</p>
+      <div class="dimension-meta">
+        <span class="dim-chip">Wild Lv. ${lo}–${hi}</span>
+        <span class="dim-chip">Level cap ${formatLevelCap()}</span>
+        <span class="dim-chip">Golden Nectar +${goldenNectarXp(dim)} XP</span>
+      </div>
+      ${unlocked ? '' : `<div class="dimension-progress"><div class="bar-track"><div class="bar-fill xp" style="width:${progress}%"></div></div><small>Highest critter Lv. ${highest} / ${unlockLv}</small></div>`}
+    </div>
+    <div class="dimension-action">${action}</div>
+  </article>`;
+}
+
+function renderDimensions() {
+  if (!activeModal || activeModal.type !== 'dimensions') return;
+  const dim = clampDimension(state.dimension);
+  const theme = dimensionTheme(dim);
+  const highest = highestOwnedLevel();
+  const nextDim = state.unlockedDimension + 1;
+  const nextUnlockLv = unlockLevelForDimension(nextDim);
+  const nextPct = Math.min(100, Math.round((highest / Math.max(1, nextUnlockLv)) * 100));
+  const dims = [];
+  for (let d = 1; d <= state.unlockedDimension; d += 1) dims.push(d);
+  dims.push(nextDim);
+  els.modalRoot.innerHTML = `
+    <div class="modal-backdrop" data-backdrop>
+      <div class="modal dimension-modal" role="dialog" aria-modal="true" aria-label="Dimensions">
+        <button class="modal-close" type="button" aria-label="Close dimensions" data-close-modal>×</button>
+        <div class="dimension-head">
+          <div class="eyebrow">Endless meadow</div>
+          <h2>Dimensions</h2>
+          <p>You are exploring <b>Dimension ${dim} · ${theme.name}</b>. Each new dimension has its own colour palette and wild critters <b>+${DIMENSION_LEVEL_STEP} levels</b> higher. <b>Golden Nectar grants 20% more XP</b> in every new dimension (+${goldenNectarXp(1)} D1, +${goldenNectarXp(2)} D2, +${goldenNectarXp(3)} D3, ...), while regular feeding and duel XP stay the same. There is <b>no level cap (${formatLevelCap()})</b> — every ${DIMENSION_LEVEL_STEP} levels on your highest critter unlocks the next dimension, forever.</p>
+          <div class="dimension-summary">
+            <span class="summary-pill">${theme.icon} Current <strong>Dimension ${dim}</strong></span>
+            <span class="summary-pill">🌌 Unlocked <strong>${state.unlockedDimension}</strong></span>
+            <span class="summary-pill">🏅 Highest critter <strong>Lv. ${highest}</strong></span>
+          </div>
+          <div class="dimension-next">
+            <div class="dimension-next-row"><span>Next unlock: <b>Dimension ${nextDim} · ${dimensionName(nextDim)}</b></span><span>Reach Lv. ${nextUnlockLv} with any critter</span></div>
+            <div class="bar-track"><div class="bar-fill xp" style="width:${nextPct}%"></div></div>
+          </div>
+        </div>
+        <div class="dimension-list">${dims.map((d) => dimensionCardHTML(d)).join('')}</div>
+        <div class="dimension-foot">Critters can keep levelling forever — <b>level cap ${formatLevelCap()}</b>. Golden Nectar gives <b>+${goldenNectarXp(dim)} XP</b> here and rises 20% each new dimension; every ${DIMENSION_LEVEL_STEP} levels on your highest critter unlocks another dimension.</div>
+      </div>
+    </div>`;
+  const backdrop = $('[data-backdrop]', els.modalRoot);
+  backdrop.addEventListener('click', (e) => { if (e.target === backdrop) closeModal(); });
+  $$('[data-close-modal]', backdrop).forEach((b) => b.addEventListener('click', () => { sfx.click(); closeModal(); }));
+  $$('[data-travel]', backdrop).forEach((b) => b.addEventListener('click', () => {
+    const target = Number(b.dataset.travel);
+    const res = travelToDimension(target);
+    if (!res.ok) { sfx.click(); return; }
+    sfx.unlock();
+    applyDimensionTheme();
+    resetWildPopulation();
+    closeModal(true);
+    updateHUD();
+    renderDock();
+    const th = dimensionTheme(target);
+    const [lo] = wildLevelRange('common', target);
+    const [, hi] = wildLevelRange('legendary', target);
+    showToast(`Entered Dimension ${target} — ${th.name}! Wild critters are Lv. ${lo}–${hi}.`, 'gold', th.icon);
+  }));
+}
+
+// ===========================================================================
+// Friend Duels — shareable challenge links
+// ===========================================================================
+function openDuelModal(tab = 'share', challenge = null) {
+  if (!started || activeModal || activeBattle) return;
+  closePopover(true);
+  hidePrompt();
+  world.setInputEnabled(false);
+  world.pause();
+  sfx.open();
+  const dock = getDock();
+  const companion = getCompanion();
+  const shareId = companion && dock.some((b) => b.id === companion.id) ? companion.id : (dock[0]?.id || null);
+  const validTab = ['challenge', 'live'].includes(tab) ? tab : 'share';
+  activeModal = {
+    type: 'duel', loop: null, tab: challenge ? 'challenge' : validTab,
+    challenge: challenge || null, shareId, selectedId: null, pasteError: '', inputCode: '',
+    live: null, liveHostFighter: null, liveGuestFighter: null, liveJoinCode: '', liveError: '',
+  };
+  renderDuelModal();
+}
+
+function duelOwnedCard(bf, selected, attrName, disabledReason = '') {
+  const sp = getSpecies(bf), rarity = getRarity(bf);
+  const sparkles = rarity.sparkle > 0 ? rarity.sparkle * 4 : 0;
+  const disabled = Boolean(disabledReason);
+  const attrs = disabled
+    ? `disabled title="${escapeHtml(disabledReason)}"`
+    : `title="Choose ${escapeHtml(sp.name)}"`;
+  return `<button class="duel-fighter rarity-${bf.rarity}${selected ? ' selected' : ''}${disabled ? ' is-tired' : ''}" type="button" ${attrName}="${escapeHtml(bf.id)}" ${attrs}>
+    <span class="duel-fighter-portrait rarity-${bf.rarity}"><canvas data-duel-portrait="${escapeHtml(bf.id)}" data-sparkles="${sparkles}"></canvas></span>
+    <span class="duel-fighter-info">
+      <strong>${escapeHtml(sp.name)}</strong>
+      <small><span class="rarity-text rarity-${bf.rarity}">${rarity.name}</span> · Lv. ${bf.level}</small>
+      <small>⚡ ${bf.energy}/100${disabled ? ` · ${escapeHtml(disabledReason)}` : ''}</small>
+    </span>
+    <span class="duel-pick-mark" aria-hidden="true">${selected ? '✓' : ''}</span>
+  </button>`;
+}
+
+function renderDuelShare(m, dock) {
+  if (!dock.length) {
+    return `<div class="duel-empty">Your dock is empty! Move a critter into your dock from the Aviary first, then come back to send a challenge.</div>`;
+  }
+  if (!m.shareId || !dock.some((b) => b.id === m.shareId)) m.shareId = dock[0].id;
+  const bf = getButterfly(m.shareId) || dock[0];
+  const sp = getSpecies(bf), rarity = getRarity(bf);
+  const code = encodeDuelChallenge(playerName || 'A keeper', bf);
+  const link = code ? buildDuelLink(code) : '';
+  return `
+    <p class="duel-lede">Choose one critter from your dock to send as a challenge. Anyone who opens your link can battle an AI copy of it from anywhere in the world — no server, no accounts, and you don't both need to be online at once.</p>
+    <div class="section-title">Your dock · pick a champion</div>
+    <div class="duel-fighter-grid">${dock.map((b) => duelOwnedCard(b, b.id === bf.id, 'data-duel-share')).join('')}</div>
+    <div class="duel-share-panel">
+      <div class="duel-share-head"><span>🎯 Sharing</span><strong>${escapeHtml(playerName || 'A keeper')}'s ${escapeHtml(sp.name)} · Lv. ${bf.level}</strong><span class="rarity-text rarity-${bf.rarity}">${rarity.name}</span></div>
+      <label class="duel-field-label" for="duel-link-input">Challenge link — send this to a friend</label>
+      <div class="duel-copy-row">
+        <input class="duel-copy-input" id="duel-link-input" type="text" readonly value="${escapeHtml(link)}" aria-label="Challenge link" />
+        <button class="btn btn-gold duel-copy-btn" type="button" data-duel-copy="link">Copy Link</button>
+      </div>
+      <label class="duel-field-label" for="duel-code-input">Or share the short challenge code</label>
+      <div class="duel-copy-row">
+        <input class="duel-copy-input" id="duel-code-input" type="text" readonly value="${escapeHtml(code)}" aria-label="Challenge code" />
+        <button class="btn btn-secondary duel-copy-btn" type="button" data-duel-copy="code">Copy Code</button>
+      </div>
+      <p class="duel-share-note">Challenge matches use the chosen critter's species, level, stats and moves. Your friend picks a fighter from their dock; wins earn nectar, XP and bond, and your critter stays safely in your own meadow.</p>
+    </div>`;
+}
+
+function renderDuelChallenge(m, dock) {
+  const pasteForm = (withLabel) => `
+    <form class="duel-paste-form" id="duel-paste-form">
+      ${withLabel ? '<label class="duel-field-label" for="duel-paste-input">Friend challenge link or code</label>' : ''}
+      <div class="duel-copy-row">
+        <input class="duel-copy-input" id="duel-paste-input" type="text" autocomplete="off" spellcheck="false" placeholder="Paste a #duel= link or short code" value="${escapeHtml(m.inputCode || '')}" />
+        <button class="btn btn-primary duel-copy-btn" type="submit">Load Challenge</button>
+      </div>
+      ${m.pasteError ? `<p class="duel-error">${escapeHtml(m.pasteError)}</p>` : ''}
+    </form>`;
+  if (!m.challenge) {
+    return `
+      <p class="duel-lede">Battle a friend's critter! Paste the Friend Duel link or short code they sent you, pick a fighter from your dock, and step into the duel ring.</p>
+      ${pasteForm(true)}
+      <div class="duel-empty duel-hint-box">No challenge loaded yet. Ask a friend to open <b>⚔️ Friend Duel → Share a Challenge</b>, then paste their link or code here.</div>`;
+  }
+  const ch = m.challenge;
+  const c = ch.critter;
+  const wild = createWild(c.speciesId, { level: c.level, variance: c.variance, seed: c.seed, id: 'friend_preview' });
+  const sp = getSpecies(wild), rarity = getRarity(wild), stats = getStats(wild);
+  const owner = escapeHtml(ch.name || 'A friend');
+  if (!m.selectedId || !dock.some((b) => b.id === m.selectedId)) {
+    const ready = dock.find((b) => b.energy >= BATTLE_ENERGY) || dock[0];
+    m.selectedId = ready?.id || null;
+  }
+  const selected = m.selectedId ? getButterfly(m.selectedId) : null;
+  const canFight = Boolean(selected && selected.energy >= BATTLE_ENERGY);
+  const sparkles = rarity.sparkle > 0 ? rarity.sparkle * 4 : 0;
+  const fightHint = !selected ? 'Pick a fighter from your dock' : (selected.energy < BATTLE_ENERGY ? 'Your fighter needs nectar first' : 'Start a friendly duel');
+  return `
+    <div class="duel-challenge-card rarity-${wild.rarity}">
+      <div class="duel-challenge-portrait"><canvas data-duel-challenge-portrait="1" data-sparkles="${sparkles}"></canvas></div>
+      <div class="duel-challenge-info">
+        <div class="duel-challenge-owner">⚔️ Challenge from <b>${owner}</b></div>
+        <h3>${escapeHtml(sp.name)} <span class="duel-ch-tags"><span class="rarity-text rarity-${wild.rarity}">${rarity.name}</span> · Lv. ${wild.level}</span></h3>
+        <div class="duel-ch-stats">
+          <span><small>${STAT_LABELS.hp}</small><b>${stats.hp}</b></span>
+          <span><small>${STAT_LABELS.atk}</small><b>${stats.atk}</b></span>
+          <span><small>${STAT_LABELS.def}</small><b>${stats.def}</b></span>
+          <span><small>${STAT_LABELS.spd}</small><b>${stats.spd}</b></span>
+          <span><small>${STAT_LABELS.evasion}</small><b>${stats.evasion}</b></span>
+        </div>
+        <p class="duel-ch-note">${owner}'s ${escapeHtml(KIND_LABEL[sp.kind].toLowerCase())} is ready. Choose your fighter below — friendly wins earn nectar, XP and bond.</p>
+      </div>
+    </div>
+    <div class="section-title">Your fighter · pick from your dock</div>
+    ${dock.length
+      ? `<div class="duel-fighter-grid">${dock.map((b) => duelOwnedCard(b, b.id === m.selectedId, 'data-duel-fighter', b.energy < BATTLE_ENERGY ? 'Needs nectar' : '')).join('')}</div>`
+      : `<div class="duel-empty">Your dock is empty! Move a critter into your dock from the Aviary first.</div>`}
+    <div class="duel-actions-row">
+      <button class="btn btn-gold btn-catch" id="duel-start-btn" type="button" ${canFight ? '' : 'disabled'} title="${escapeHtml(fightHint)}">
+        <span>⚔️ Start Duel</span>
+        <span class="btn-sub">${selected ? `costs ${BATTLE_ENERGY} energy · vs ${owner}'s ${escapeHtml(sp.name)}` : 'choose a fighter'}</span>
+      </button>
+    </div>
+    <details class="duel-other-code">
+      <summary>Use a different challenge code</summary>
+      ${pasteForm(false)}
+    </details>`;
+}
+
+function renderDuelModal() {
+  if (!activeModal || activeModal.type !== 'duel') return;
+  const m = activeModal;
+  const dock = getDock();
+  const tab = ['challenge', 'live'].includes(m.tab) ? m.tab : 'share';
+  m.tab = tab;
+  const body = tab === 'challenge' ? renderDuelChallenge(m, dock) : tab === 'live' ? renderDuelLive(m, dock) : renderDuelShare(m, dock);
+  els.modalRoot.innerHTML = `
+    <div class="modal-backdrop" data-backdrop>
+      <div class="modal duel-modal" role="dialog" aria-modal="true" aria-label="Friend Duels">
+        <button class="modal-close" type="button" aria-label="Close friend duels" data-close-modal>×</button>
+        <div class="duel-head">
+          <div class="eyebrow">Play with friends anywhere</div>
+          <h2>⚔️ Friend Duels</h2>
+          <p>Share a challenge link for an anytime CPU battle, or open <b> Live Duel</b> to fight a friend in real time — each keeper controlling their own critter. No account needed.</p>
+        </div>
+        <div class="tabs duel-tabs" role="tablist">
+          <button class="tab-btn ${tab === 'share' ? 'active' : ''}" type="button" role="tab" aria-selected="${tab === 'share'}" data-duel-tab="share">🔗 Share a Challenge</button>
+          <button class="tab-btn ${tab === 'challenge' ? 'active' : ''}" type="button" role="tab" aria-selected="${tab === 'challenge'}" data-duel-tab="challenge">⚔️ Battle a Friend${m.challenge ? ' <span>1</span>' : ''}</button>
+          <button class="tab-btn ${tab === 'live' ? 'active' : ''}" type="button" role="tab" aria-selected="${tab === 'live'}" data-duel-tab="live">🟢 Live Duel</button>
+        </div>
+        <div class="duel-body">${body}</div>
+      </div>
+    </div>`;
+  $$('[data-duel-portrait]', els.modalRoot).forEach((c) => {
+    const bf = getButterfly(c.dataset.duelPortrait);
+    if (!bf) return;
+    renderPortrait(c, bf, { fill: 0.9, offsetY: -2, sparkles: Number(c.dataset.sparkles) || 0, time: 1.1 });
+  });
+  const chCanvas = $('[data-duel-challenge-portrait]', els.modalRoot);
+  if (chCanvas && m.challenge) {
+    renderPortrait(chCanvas, { speciesId: m.challenge.critter.speciesId, seed: m.challenge.critter.seed }, {
+      fill: 0.9, offsetY: -2, sparkles: Number(chCanvas.dataset.sparkles) || 0, time: 1.1,
+    });
+  }
+  const backdrop = $('[data-backdrop]', els.modalRoot);
+  backdrop.addEventListener('click', (e) => { if (e.target === backdrop) closeModal(); });
+  $$('[data-close-modal]', backdrop).forEach((b) => b.addEventListener('click', () => { sfx.click(); closeModal(); }));
+  $$('[data-duel-tab]', backdrop).forEach((b) => b.addEventListener('click', () => {
+    if (!activeModal || activeModal.type !== 'duel' || activeModal.tab === b.dataset.duelTab) return;
+    if (activeModal.live) return;
+    sfx.click();
+    activeModal.tab = b.dataset.duelTab;
+    activeModal.pasteError = '';
+    renderDuelModal();
+  }));
+  $$('[data-duel-share]', backdrop).forEach((b) => b.addEventListener('click', () => {
+    if (!activeModal || activeModal.type !== 'duel') return;
+    sfx.click();
+    activeModal.shareId = b.dataset.duelShare;
+    renderDuelModal();
+  }));
+  $$('[data-duel-fighter]', backdrop).forEach((b) => b.addEventListener('click', () => {
+    if (!activeModal || activeModal.type !== 'duel' || b.disabled) return;
+    sfx.click();
+    activeModal.selectedId = b.dataset.duelFighter;
+    renderDuelModal();
+  }));
+  $$('[data-duel-copy]', backdrop).forEach((b) => b.addEventListener('click', () => {
+    const which = b.dataset.duelCopy;
+    const input = $(which === 'link' ? '#duel-link-input' : '#duel-code-input', els.modalRoot);
+    if (input) copyDuelText(input.value, which === 'link' ? 'Challenge link' : 'Challenge code', input);
+  }));
+  const pasteForm = $('#duel-paste-form', backdrop);
+  if (pasteForm) {
+    pasteForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (!activeModal || activeModal.type !== 'duel') return;
+      const input = $('#duel-paste-input', pasteForm);
+      const raw = input?.value || '';
+      activeModal.inputCode = raw;
+      const decoded = decodeDuelChallenge(raw);
+      if (!decoded) {
+        activeModal.pasteError = 'That code or link could not be read — check it was copied completely.';
+        renderDuelModal();
+        return;
+      }
+      sfx.click();
+      activeModal.challenge = decoded;
+      activeModal.selectedId = null;
+      activeModal.tab = 'challenge';
+      activeModal.pasteError = '';
+      activeModal.inputCode = '';
+      renderDuelModal();
+    });
+  }
+  $('#duel-start-btn', backdrop)?.addEventListener('click', () => {
+    if (!activeModal || activeModal.type !== 'duel' || !activeModal.challenge) return;
+    startFriendlyDuel(activeModal.challenge, activeModal.selectedId);
+  });
+  $$('[data-live-host-fighter]', backdrop).forEach((b) => b.addEventListener('click', () => {
+    if (!activeModal || activeModal.type !== 'duel' || b.disabled) return;
+    sfx.click();
+    activeModal.liveHostFighter = b.dataset.liveHostFighter;
+    renderDuelModal();
+  }));
+  $$('[data-live-guest-fighter]', backdrop).forEach((b) => b.addEventListener('click', () => {
+    if (!activeModal || activeModal.type !== 'duel' || b.disabled) return;
+    sfx.click();
+    activeModal.liveGuestFighter = b.dataset.liveGuestFighter;
+    renderDuelModal();
+  }));
+  const liveCodeInput = $('#live-join-code', els.modalRoot);
+  if (liveCodeInput) {
+    liveCodeInput.addEventListener('input', () => {
+      if (!activeModal || activeModal.type !== 'duel') return;
+      const cleaned = liveCodeInput.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
+      if (liveCodeInput.value !== cleaned) liveCodeInput.value = cleaned;
+      activeModal.liveJoinCode = cleaned;
+      const joinBtn = $('#live-join-btn', els.modalRoot);
+      if (joinBtn) {
+        const bf = activeModal.liveGuestFighter ? getButterfly(activeModal.liveGuestFighter) : null;
+        joinBtn.disabled = !(normalizeLiveCode(cleaned) && bf && bf.energy >= BATTLE_ENERGY);
+      }
+    });
+  }
+  $('#live-host-btn', backdrop)?.addEventListener('click', startLiveHost);
+  $('#live-join-btn', backdrop)?.addEventListener('click', startLiveJoin);
+  $('#live-copy-code', backdrop)?.addEventListener('click', () => {
+    if (!activeModal?.live?.code) return;
+    copyDuelText(activeModal.live.code, 'Room code');
+  });
+  $('[data-live-cancel]', backdrop)?.addEventListener('click', () => {
+    sfx.click();
+    closeModal();
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Live Friend Duels (real-time WebRTC)
+// ---------------------------------------------------------------------------
+function liveCritterPayload(bf) {
+  return {
+    speciesId: bf.speciesId,
+    level: Math.round(Number(bf.level) || 1),
+    variance: Number.isFinite(bf.variance) ? bf.variance : 1,
+    seed: Math.round(Number(bf.seed) || 1),
+  };
+}
+
+function sanitizeLiveCritter(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const sp = SPECIES_BY_ID[raw.speciesId];
+  if (!sp) return null;
+  const levelNum = Math.round(Number(raw.level));
+  if (!Number.isFinite(levelNum) || levelNum < 1) return null;
+  const varianceNum = Number(raw.variance);
+  const seedNum = Number(raw.seed);
+  return {
+    speciesId: sp.id,
+    level: levelNum,
+    variance: Number.isFinite(varianceNum) ? Math.max(0.5, Math.min(1.5, varianceNum)) : 1,
+    seed: Number.isFinite(seedNum) ? Math.max(1, Math.round(Math.abs(seedNum))) : 12345,
+  };
+}
+
+function liveErrorMessage(err, role) {
+  const type = err?.type || '';
+  if (type === 'peer-unavailable' || type === 'not-found') return 'No open room with that code. Check the 6-character code and try again.';
+  if (type === 'invalid-code') return 'Enter the 6-character room code your friend shared.';
+  if (type === 'unavailable-id') return 'Could not reserve a room code. Please try creating a room again.';
+  if (type === 'timeout') return 'Timed out connecting to the live service. Check your internet connection, turn off VPN/ad-blockers if needed, and try again.';
+  if (type === 'network' || type === 'server-error' || type === 'socket-error' || type === 'socket-closed') {
+    return 'Could not reach the live matchmaking service. Check your internet connection and try again.';
+  }
+  if (type === 'webrtc') return 'Could not establish a direct connection with your friend (a firewall or network may be blocking WebRTC).';
+  if (type === 'browser-incompatible') return 'This browser does not support WebRTC live duels.';
+  return role === 'host'
+    ? 'Could not open the live room. Check your connection and try again.'
+    : 'Could not connect to that live room. Check the code and your connection.';
+}
+
+function renderDuelLive(m, dock) {
+  const errorHtml = m.liveError
+    ? `<p class="duel-error">${escapeHtml(m.liveError)}</p><p class="duel-hint-fallback">Still stuck? Make sure both devices have internet (and try without VPN/ad-blockers), or use <b>🔗 Share a Challenge</b> for an anytime CPU battle.</p>`
+    : '';
+  if (m.live) {
+    const ls = m.live;
+    const bf = ls.fighterId ? getButterfly(ls.fighterId) : null;
+    const sp = bf ? getSpecies(bf) : null;
+    const isHost = ls.role === 'host';
+    return `<div class="live-room-panel">
+      <div class="live-room-eyebrow">${isHost ? '🔴 You are hosting' : '🟢 Joining live room'}</div>
+      <div class="live-code-wrap">
+        <span class="live-code" id="live-room-code">${escapeHtml(ls.code || '······')}</span>
+        ${isHost ? `<button class="btn btn-gold live-copy-code" id="live-copy-code" type="button" ${ls.code ? '' : 'disabled'}>Copy Code</button>` : ''}
+      </div>
+      <p class="duel-lede live-center">${isHost
+        ? 'Share this 6-character code with your friend. They open <b>⚔️ Friend Duels → 🟢 Live Duel</b>, enter the code, choose a fighter and join — the live battle starts automatically.'
+        : "Connecting to your friend's live room. Keep this window open — the battle starts as soon as the host is ready."}</p>
+      <p class="live-status" id="live-status" role="status">${escapeHtml(ls.status || 'Connecting…')}</p>
+      ${bf && sp ? `<p class="live-fighter-note">Your fighter: <b>${sp.art.icon} ${escapeHtml(sp.name)}</b> · Lv. ${bf.level} · ⚡ ${bf.energy}/100</p>` : ''}
+      ${errorHtml}
+      <div class="duel-actions-row">
+        <button class="btn btn-ghost live-cancel-btn" type="button" data-live-cancel>Cancel</button>
+      </div>
+    </div>`;
+  }
+  if (!dock.length) {
+    return `<div class="duel-empty">Your dock is empty! Move a critter into your dock from the Aviary first, then come back for a live duel.</div>`;
+  }
+  const ready = dock.find((b) => b.energy >= BATTLE_ENERGY);
+  if (!m.liveHostFighter || !dock.some((b) => b.id === m.liveHostFighter && b.energy >= BATTLE_ENERGY)) m.liveHostFighter = ready?.id || null;
+  if (!m.liveGuestFighter || !dock.some((b) => b.id === m.liveGuestFighter && b.energy >= BATTLE_ENERGY)) m.liveGuestFighter = ready?.id || null;
+  const hostBf = m.liveHostFighter ? getButterfly(m.liveHostFighter) : null;
+  const guestBf = m.liveGuestFighter ? getButterfly(m.liveGuestFighter) : null;
+  const hostReady = Boolean(hostBf && hostBf.energy >= BATTLE_ENERGY);
+  const guestReady = Boolean(guestBf && guestBf.energy >= BATTLE_ENERGY);
+  const codeOk = Boolean(normalizeLiveCode(m.liveJoinCode));
+  const cards = (attr, selected) => dock.map((b) => duelOwnedCard(b, b.id === selected, attr, b.energy < BATTLE_ENERGY ? 'Needs nectar' : '')).join('');
+  return `
+    <p class="duel-lede">Want to battle your friend for real? <b>Live Duel</b> connects both games directly over the internet — each keeper controls their own critter, picks a move each turn and sees the same battle unfold in real time. The CPU challenge links are still available in the other tabs for anytime battles.</p>
+    ${errorHtml}
+    <div class="live-panel">
+      <div class="live-panel-title"><span class="live-dot host"></span> Create a live room</div>
+      <p class="live-panel-sub">Pick your fighter, then share the 6-character room code with your friend.</p>
+      <div class="duel-fighter-grid">${cards('data-live-host-fighter', m.liveHostFighter)}</div>
+      <button class="btn btn-gold live-action-btn" id="live-host-btn" type="button" ${hostReady ? '' : 'disabled'}>
+        <span>🟢 Create Live Room</span><span class="btn-sub">${hostReady ? 'waits for one friend to join' : 'move a rested critter into your dock'}</span>
+      </button>
+    </div>
+    <div class="live-panel">
+      <div class="live-panel-title"><span class="live-dot guest"></span> Join a friend's room</div>
+      <p class="live-panel-sub">Enter the code your friend shared and choose your fighter.</p>
+      <label class="duel-field-label" for="live-join-code">Room code</label>
+      <input class="duel-copy-input live-code-input" id="live-join-code" type="text" inputmode="text" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="6" placeholder="ABC123" value="${escapeHtml(m.liveJoinCode || '')}" aria-label="Live room code" />
+      <div class="duel-fighter-grid live-join-grid">${cards('data-live-guest-fighter', m.liveGuestFighter)}</div>
+      <button class="btn btn-primary live-action-btn" id="live-join-btn" type="button" ${(codeOk && guestReady) ? '' : 'disabled'}>
+        <span>🎮 Join Live Duel</span><span class="btn-sub">${codeOk ? (guestReady ? `costs ${BATTLE_ENERGY} energy · real-time battle` : 'move a rested critter into your dock') : "enter your friend's 6-character code"}</span>
+      </button>
+    </div>
+    <p class="duel-share-note">Live duels connect both browsers directly with WebRTC (using PeerJS's public signaling server) and need both players online with internet access. Dueling costs ${BATTLE_ENERGY} energy; wins earn nectar, XP and bond.</p>`;
+}
+
+function refreshLiveModal(m) {
+  if (activeModal === m && m.type === 'duel' && m.tab === 'live') renderDuelModal();
+}
+
+function setLiveStatus(m, text) {
+  if (m.live) m.live.status = text;
+  if (activeModal !== m) return;
+  const el = $('#live-status', els.modalRoot);
+  if (el) el.textContent = text;
+  else refreshLiveModal(m);
+}
+
+function failLiveModal(m, session, text) {
+  if (session) {
+    session.destroy();
+    if (liveSession === session) liveSession = null;
+  }
+  if (m) {
+    if (m.live?.session === session || !session) m.live = null;
+    if (activeModal === m && m.type === 'duel') {
+      m.liveError = text;
+      if (m.tab === 'live') renderDuelModal();
+    } else {
+      showToast(text, 'warn', '🟢');
+    }
+  } else {
+    showToast(text, 'warn', '🟢');
+  }
+}
+
+function startLiveHost() {
+  const m = activeModal;
+  if (!m || m.type !== 'duel' || m.tab !== 'live' || m.live) return;
+  const bf = m.liveHostFighter ? getButterfly(m.liveHostFighter) : null;
+  if (!bf || !state.dock.includes(bf.id) || bf.energy < BATTLE_ENERGY) {
+    m.liveError = `Pick a rested critter from your dock (at least ${BATTLE_ENERGY} energy).`;
+    renderDuelModal();
+    return;
+  }
+  m.liveError = '';
+  if (liveSession) { liveSession.destroy(); liveSession = null; }
+  const ls = {
+    role: 'host', code: '', status: 'Opening live room…', fighterId: bf.id,
+    session: null, opponentName: null, opponentCritter: null,
+  };
+  m.live = ls;
+  const session = new LiveTransport({
+    onCode: (code) => { ls.code = code; refreshLiveModal(m); },
+    onStatus: (text) => { setLiveStatus(m, text); },
+    onOpen: () => {
+      if (liveSession !== session) return;
+      const liveBf = getButterfly(ls.fighterId);
+      if (!liveBf) { failLiveModal(m, session, 'Your fighter is no longer in your dock.'); return; }
+      session.send({ type: 'live-hello', name: playerName || 'A keeper', critter: liveCritterPayload(liveBf) });
+      setLiveStatus(m, 'Friend connected! Syncing critters…');
+    },
+    onData: (msg) => handleLiveHandshake(m, ls, session, msg),
+    onClose: () => { if (liveSession === session) failLiveModal(m, session, 'Your friend disconnected before the duel started.'); },
+    onError: (err) => { if (liveSession === session) failLiveModal(m, session, liveErrorMessage(err, 'host')); },
+  });
+  ls.session = session;
+  liveSession = session;
+  session.host();
+  renderDuelModal();
+}
+
+function startLiveJoin() {
+  const m = activeModal;
+  if (!m || m.type !== 'duel' || m.tab !== 'live' || m.live) return;
+  const code = normalizeLiveCode(m.liveJoinCode);
+  if (!code) {
+    m.liveError = 'Enter the 6-character room code your friend shared.';
+    renderDuelModal();
+    return;
+  }
+  const bf = m.liveGuestFighter ? getButterfly(m.liveGuestFighter) : null;
+  if (!bf || !state.dock.includes(bf.id) || bf.energy < BATTLE_ENERGY) {
+    m.liveError = `Pick a rested critter from your dock (at least ${BATTLE_ENERGY} energy).`;
+    renderDuelModal();
+    return;
+  }
+  m.liveError = '';
+  if (liveSession) { liveSession.destroy(); liveSession = null; }
+  const ls = {
+    role: 'guest', code, status: `Connecting to room ${code}…`, fighterId: bf.id,
+    session: null, opponentName: null, opponentCritter: null,
+  };
+  m.live = ls;
+  const session = new LiveTransport({
+    onStatus: (text) => { setLiveStatus(m, text); },
+    onOpen: () => {
+      if (liveSession !== session) return;
+      const liveBf = getButterfly(ls.fighterId);
+      if (!liveBf) { failLiveModal(m, session, 'Your fighter is no longer in your dock.'); return; }
+      session.send({ type: 'live-hello', name: playerName || 'A keeper', critter: liveCritterPayload(liveBf) });
+      setLiveStatus(m, 'Connected — syncing critters with your friend…');
+    },
+    onData: (msg) => handleLiveHandshake(m, ls, session, msg),
+    onClose: () => { if (liveSession === session) failLiveModal(m, session, 'The live room closed before the duel started.'); },
+    onError: (err) => { if (liveSession === session) failLiveModal(m, session, liveErrorMessage(err, 'guest')); },
+  });
+  ls.session = session;
+  liveSession = session;
+  session.join(code);
+  renderDuelModal();
+}
+
+function handleLiveHandshake(m, ls, session, msg) {
+  if (!msg || typeof msg !== 'object' || liveSession !== session) return;
+  if (msg.type === 'live-hello') {
+    const critter = sanitizeLiveCritter(msg.critter);
+    if (!critter) { failLiveModal(m, session, 'Your friend sent an invalid critter.'); return; }
+    const oppName = cleanDuelName(msg.name) || 'A friend';
+    if (ls.role === 'host') {
+      if (ls.opponentCritter) return;
+      ls.opponentName = oppName;
+      ls.opponentCritter = critter;
+      const bf = ls.fighterId ? getButterfly(ls.fighterId) : null;
+      if (!bf || !state.dock.includes(bf.id) || bf.energy < BATTLE_ENERGY) {
+        session.send({ type: 'live-abort', reason: 'energy' });
+        failLiveModal(m, session, `${bf ? getSpecies(bf).name : 'Your fighter'} needs at least ${BATTLE_ENERGY} energy to duel.`);
+        return;
+      }
+      session.send({ type: 'live-begin' });
+      startLiveBattleFromModal(m, ls, session, true, oppName, critter);
+      return;
+    }
+    if (ls.role === 'guest') {
+      if (ls.opponentCritter) return;
+      ls.opponentName = oppName;
+      ls.opponentCritter = critter;
+      setLiveStatus(m, 'Connected to host — waiting for the battle to begin…');
+    }
+    return;
+  }
+  if (msg.type === 'live-begin' && ls.role === 'guest') {
+    if (!ls.opponentCritter || !ls.opponentName) {
+      failLiveModal(m, session, 'The host did not send a critter.');
+      return;
+    }
+    const bf = ls.fighterId ? getButterfly(ls.fighterId) : null;
+    if (!bf || !state.dock.includes(bf.id) || bf.energy < BATTLE_ENERGY) {
+      session.send({ type: 'live-abort', reason: 'energy' });
+      failLiveModal(m, session, `${bf ? getSpecies(bf).name : 'Your fighter'} needs at least ${BATTLE_ENERGY} energy to duel.`);
+      return;
+    }
+    startLiveBattleFromModal(m, ls, session, false, ls.opponentName, ls.opponentCritter);
+    return;
+  }
+  if (msg.type === 'live-abort') {
+    failLiveModal(m, session, msg.reason === 'energy'
+      ? 'Your friend does not have a rested fighter right now.'
+      : 'Your friend could not start the live duel.');
+  }
+}
+
+function startLiveBattleFromModal(m, ls, session, isHost, opponentName, opponentCritter) {
+  if (!m || activeModal !== m || activeBattle) return;
+  const bf = getButterfly(ls.fighterId);
+  if (!bf || !state.dock.includes(bf.id) || bf.energy < BATTLE_ENERGY) {
+    session.send({ type: 'live-abort', reason: 'energy' });
+    failLiveModal(m, session, `${bf ? getSpecies(bf).name : 'Your fighter'} needs at least ${BATTLE_ENERGY} energy to duel.`);
+    return;
+  }
+  sfx.unlock();
+  if (!spendBattleEnergy(bf.id)) {
+    session.send({ type: 'live-abort', reason: 'energy' });
+    failLiveModal(m, session, 'Could not start the duel — try again.');
+    return;
+  }
+  const wild = createWild(opponentCritter.speciesId, {
+    level: opponentCritter.level, variance: opponentCritter.variance, seed: opponentCritter.seed,
+    id: `live_${isHost ? 'host' : 'guest'}_${Date.now()}`,
+  });
+  wild.dimension = state.dimension;
+  stopActiveLoop();
+  activeModal = null;
+  els.modalRoot.innerHTML = '';
+  hidePrompt();
+  world.setInputEnabled(false);
+  closePopover(true);
+  world.pause();
+  ls.session = session;
+  const liveCtl = {
+    isHost,
+    ownName: playerName || 'A keeper',
+    opponentName,
+    send: (msg) => session.send(msg),
+  };
+  session.onCode = null;
+  session.onStatus = null;
+  session.onOpen = null;
+  session.onData = (msg) => {
+    if (msg?.type === 'live-abort') { activeBattle?.handleLiveDisconnect?.(); return; }
+    activeBattle?.handleLiveMessage?.(msg);
+  };
+  session.onClose = () => { activeBattle?.handleLiveDisconnect?.(); };
+  session.onError = () => { activeBattle?.handleLiveDisconnect?.(); };
+  activeBattle = new Battle(els.battleRoot, {
+    player: bf, wild, friendly: true, opponentName, live: liveCtl,
+    hooks: {
+      onExit: () => {
+        activeBattle = null;
+        if (liveSession === session) liveSession = null;
+        session.destroy();
+        world.resume();
+        if (started) world.setInputEnabled(true);
+        updateHUD();
+        renderDock();
+        setTimeout(flushEmergenceCelebrations, 360);
+      },
+    },
+  });
+  activeBattle.open();
+}
+
+async function copyDuelText(text, label, inputEl = null) {
+  let copied = false;
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    }
+  } catch (err) { copied = false; }
+  if (!copied) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;';
+      document.body.appendChild(ta);
+      ta.select();
+      ta.setSelectionRange(0, text.length);
+      copied = document.execCommand('copy');
+      ta.remove();
+    } catch (err) { copied = false; }
+  }
+  if (copied) {
+    showToast(`${label} copied!`, 'good', '📋');
+  } else {
+    inputEl?.focus();
+    inputEl?.select();
+    showToast(`Couldn't copy automatically — the ${label.toLowerCase()} is selected, copy it manually.`, 'warn', '📋');
+  }
+}
+
+function coopCompanionPayload() {
+  const c = getCompanion();
+  return c ? { speciesId: c.speciesId, seed: Math.round(Number(c.seed) || 1) } : null;
+}
+
+function sanitizeCoopCompanion(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const sp = SPECIES_BY_ID[raw.speciesId];
+  if (!sp) return null;
+  const seed = Math.round(Math.abs(Number(raw.seed) || 1)) % 100000000 || 1;
+  return { speciesId: sp.id, seed };
+}
+
+function sanitizeCoopHello(msg) {
+  const nx = Number(msg.x), nz = Number(msg.z), ny = Number(msg.yaw);
+  if (!Number.isFinite(nx) || !Number.isFinite(nz)) return null;
+  return {
+    name: cleanDuelName(msg.name) || 'A friend',
+    x: Math.max(-BOUNDS_RADIUS, Math.min(BOUNDS_RADIUS, nx)),
+    z: Math.max(-BOUNDS_RADIUS, Math.min(BOUNDS_RADIUS, nz)),
+    yaw: Number.isFinite(ny) ? ny : 0,
+    dimension: clampDimension(msg.dimension ?? 1),
+    companion: sanitizeCoopCompanion(msg.companion),
+  };
+}
+
+function sanitizeCoopMove(msg) {
+  const nx = Number(msg.x), nz = Number(msg.z), ny = Number(msg.yaw);
+  if (!Number.isFinite(nx) || !Number.isFinite(nz)) return null;
+  return {
+    x: Math.max(-BOUNDS_RADIUS, Math.min(BOUNDS_RADIUS, nx)),
+    z: Math.max(-BOUNDS_RADIUS, Math.min(BOUNDS_RADIUS, nz)),
+    yaw: Number.isFinite(ny) ? ny : 0,
+    dimension: clampDimension(msg.dimension ?? 1),
+    companion: sanitizeCoopCompanion(msg.companion),
+  };
+}
+
+function coopErrorMessage(err) {
+  const type = err?.type || '';
+  if (type === 'peer-unavailable' || type === 'not-found') return 'No open meadow with that code. Check the 6-character code and try again.';
+  if (type === 'invalid-code') return 'Enter the 6-character room code your friend shared.';
+  if (type === 'unavailable-id') return 'Could not reserve a room code. Please try opening your meadow again.';
+  if (type === 'timeout') return 'Timed out connecting to the visit service. Check your internet connection, turn off VPN/ad-blockers if needed, and try again.';
+  if (type === 'network' || type === 'server-error' || type === 'socket-error' || type === 'socket-closed') {
+    return 'Could not reach the visit service. Check your internet connection and try again.';
+  }
+  if (type === 'webrtc') return 'Could not connect directly to your friend (a firewall or network may be blocking WebRTC).';
+  if (type === 'browser-incompatible') return 'This browser does not support live meadow visits.';
+  return coop?.role === 'host'
+    ? 'Could not open your meadow. Check your connection and try again.'
+    : 'Could not connect to that meadow. Check the code and your connection.';
+}
+
+function syncCoopUI() {
+  const pill = els.coopPill || $('#coop-pill');
+  const pillText = els.coopPillText || $('#coop-pill-text');
+  const active = Boolean(coop?.connected && coop.remote?.name);
+  if (pill) {
+    pill.hidden = !active;
+    pill.classList.toggle('is-guest', coop?.role === 'guest');
+    if (active) {
+      const rn = coop.remote.name;
+      if (pillText) pillText.textContent = coop.role === 'host' ? `${rn} is visiting` : `Visiting ${rn}`;
+      pill.title = coop.role === 'host'
+        ? `${rn} is visiting your meadow — click to manage the visit`
+        : `You're visiting ${rn}'s meadow — click to manage or leave`;
+    }
+  }
+  [$('#coop-btn'), ...$$('[data-open-coop]')].forEach((btn) => {
+    if (!btn) return;
+    btn.classList.toggle('has-coop', Boolean(coop?.connected));
+  });
+}
+
+function openCoopModal() {
+  if (!started || activeModal || activeBattle) return;
+  closePopover(true);
+  hidePrompt();
+  world.setInputEnabled(false);
+  world.pause();
+  sfx.open();
+  activeModal = { type: 'coop', loop: null, coopJoinCode: '' };
+  renderCoopModal();
+}
+
+function renderCoopModal() {
+  if (!activeModal || activeModal.type !== 'coop') return;
+  const m = activeModal;
+  let body;
+  if (coop) {
+    const connected = Boolean(coop.connected);
+    const isHost = coop.role === 'host';
+    const remoteName = escapeHtml(coop.remote?.name || 'your friend');
+    const comp = coop.remote?.companion;
+    const compSp = comp ? SPECIES_BY_ID[comp.speciesId] : null;
+    if (connected) {
+      body = `
+        <div class="live-room-panel coop-room-panel">
+          <div class="live-room-eyebrow">${isHost ? `🌿 ${remoteName} is visiting your meadow` : `🌍 You're visiting ${remoteName}'s meadow`}</div>
+          <div class="coop-status-card">
+            <div>
+              <strong>${isHost ? `${remoteName} is here!` : `Make yourself at home`}</strong>
+              <small>${isHost
+                ? 'They can see you and your companion moving around your meadow. Move with WASD and hang out together!'
+                : `You're seeing ${remoteName}'s meadow, keeper and companion. Your own critters and collection stay with you.`}</small>
+            </div>
+          </div>
+          <p class="live-status" id="coop-status" role="status">${escapeHtml(coop.status || 'Connected!')}</p>
+          ${compSp ? `<p class="live-fighter-note">${isHost ? `${remoteName}'s` : `${remoteName}'s`} companion: <b>${compSp.art.icon} ${escapeHtml(compSp.name)}</b></p>` : ''}
+          ${coop.error ? `<p class="duel-error">${escapeHtml(coop.error)}</p>` : ''}
+          <button class="btn btn-ghost coop-leave-btn" type="button" data-coop-leave>Leave Meadow Visit</button>
+        </div>`;
+    } else {
+      body = `
+        <div class="live-room-panel coop-room-panel">
+          <div class="live-room-eyebrow">${isHost ? '🌿 Opening your meadow' : '🚪 Joining your friend\'s meadow'}</div>
+          ${isHost ? `<div class="coop-code-row">
+            <span class="live-code" id="coop-room-code">${escapeHtml(coop.code || '······')}</span>
+            <button class="btn btn-gold live-copy-code" type="button" data-coop-copy ${coop.code ? '' : 'disabled'}>Copy Code</button>
+          </div>` : ''}
+          <p class="duel-lede live-center">${isHost
+            ? 'Share this 6-character code with your friend. They open <b>🌍 Meadow Visits</b>, enter the code and step into your meadow — you\'ll see each other and your companions while you hang out.'
+            : 'Connecting to your friend\'s meadow. Keep this window open — you\'ll join as soon as they\'re ready.'}</p>
+          <p class="live-status" id="coop-status" role="status">${escapeHtml(coop.status || 'Connecting…')}</p>
+          ${coop.error ? `<p class="duel-error">${escapeHtml(coop.error)}</p>` : ''}
+          <button class="btn btn-ghost live-cancel-btn" type="button" data-coop-cancel>Cancel</button>
+        </div>`;
+    }
+  } else {
+    const code = String(m.coopJoinCode || '');
+    const codeOk = Boolean(normalizeLiveCode(code));
+    body = `
+      <p class="duel-lede">Open your meadow so a friend can drop in, or enter their 6-character room code to visit theirs. You'll see each other's keeper and companion moving around the meadow in real time! You keep your own critters, collection and saves — no critters are traded or spent.</p>
+      <p class="coop-visit-note">🌍 Live visits use a direct WebRTC connection (PeerJS public signaling) and need both players online. While visiting, the guest sees the host's meadow dimension and wildlife; the guest's own dimension, rewards and critters stay unchanged.</p>
+      ${coopError ? `<p class="duel-error">${escapeHtml(coopError)}</p>` : ''}
+      <div class="coop-panels">
+        <div class="live-panel">
+          <div class="live-panel-title"><span class="live-dot host"></span> Open your meadow</div>
+          <p class="live-panel-sub">Create a room code and wait for a friend to visit.</p>
+          <button class="btn btn-gold live-action-btn" id="coop-host-btn" type="button"><span>🌿 Open My Meadow</span><span class="btn-sub">host a live visit</span></button>
+        </div>
+        <div class="live-panel">
+          <div class="live-panel-title"><span class="live-dot guest"></span> Visit a friend's meadow</div>
+          <p class="live-panel-sub">Enter the code your friend shared and join them.</p>
+          <label class="duel-field-label" for="coop-join-code">Room code</label>
+          <div class="coop-join-row">
+            <input class="duel-copy-input live-code-input" id="coop-join-code" type="text" inputmode="text" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="6" placeholder="ABC123" value="${escapeHtml(code)}" aria-label="Meadow visit room code" />
+            <button class="btn btn-primary live-action-btn" id="coop-join-btn" type="button" ${codeOk ? '' : 'disabled'}><span>🚪 Visit Meadow</span><span class="btn-sub">join a live meadow</span></button>
+          </div>
+        </div>
+      </div>`;
+  }
+  els.modalRoot.innerHTML = `
+    <div class="modal-backdrop" data-backdrop>
+      <div class="modal duel-modal coop-modal" role="dialog" aria-modal="true" aria-label="Meadow Visits">
+        <button class="modal-close" type="button" aria-label="Close meadow visits" data-close-modal>×</button>
+        <div class="duel-head">
+          <div class="eyebrow">Live co-op</div>
+          <h2>🌍 Meadow Visits</h2>
+          <p>Join another keeper's live meadow, see their keeper and companion, and glide around together — while keeping your own critters and save.</p>
+        </div>
+        <div class="duel-body">${body}</div>
+      </div>
+    </div>`;
+  const backdrop = $('[data-backdrop]', els.modalRoot);
+  backdrop.addEventListener('click', (e) => { if (e.target === backdrop) closeModal(); });
+  $$('[data-close-modal]', backdrop).forEach((b) => b.addEventListener('click', () => { sfx.click(); closeModal(); }));
+  $('#coop-host-btn', backdrop)?.addEventListener('click', startCoopHost);
+  $('#coop-join-btn', backdrop)?.addEventListener('click', startCoopJoin);
+  $('[data-coop-copy]', backdrop)?.addEventListener('click', () => {
+    if (!coop?.code) return;
+    copyDuelText(coop.code, 'Room code');
+  });
+  $('[data-coop-cancel]', backdrop)?.addEventListener('click', () => {
+    sfx.click();
+    endCoop('', '', '');
+  });
+  $('[data-coop-leave]', backdrop)?.addEventListener('click', () => {
+    sfx.click();
+    endCoop(coop?.role === 'guest' ? 'You left the meadow visit.' : 'You closed your meadow visit.', '', '🌍');
+  });
+  const joinInput = $('#coop-join-code', backdrop);
+  if (joinInput) {
+    joinInput.addEventListener('input', () => {
+      if (!activeModal || activeModal.type !== 'coop') return;
+      const cleaned = joinInput.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
+      if (joinInput.value !== cleaned) joinInput.value = cleaned;
+      activeModal.coopJoinCode = cleaned;
+      const btn = $('#coop-join-btn', els.modalRoot);
+      if (btn) btn.disabled = !normalizeLiveCode(cleaned);
+    });
+    joinInput.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter') return;
+      e.preventDefault();
+      if (normalizeLiveCode(joinInput.value)) startCoopJoin();
+    });
+  }
+}
+
+function sendCoopHello() {
+  if (!coop?.session || !coop.session.conn?.open) return;
+  coop.session.send({
+    type: 'coop-hello',
+    name: cleanDuelName(playerName) || 'A keeper',
+    x: Number(world.focus.x.toFixed(3)),
+    z: Number(world.focus.z.toFixed(3)),
+    yaw: Number(world.yaw.toFixed(3)),
+    dimension: sceneDimension(),
+    companion: coopCompanionPayload(),
+  });
+}
+
+function sendCoopMove() {
+  if (!coop?.connected || !coop.session?.conn?.open) return;
+  coop.session.send({
+    type: 'coop-move',
+    x: Number(world.focus.x.toFixed(3)),
+    z: Number(world.focus.z.toFixed(3)),
+    yaw: Number(world.yaw.toFixed(3)),
+    dimension: sceneDimension(),
+    companion: coopCompanionPayload(),
+  });
+}
+
+function startCoopMoves() {
+  if (coopMoveTimer) clearInterval(coopMoveTimer);
+  coopMoveTimer = setInterval(sendCoopMove, 110);
+}
+
+function failCoopConnect(session, text) {
+  if (!coop || coop.session !== session) return;
+  const s = coop.session;
+  coop = null;
+  coopError = text;
+  try { s?.destroy(); } catch (err) { /* ignore */ }
+  syncCoopUI();
+  if (activeModal?.type === 'coop') renderCoopModal();
+  else showToast(text, 'warn', '🌍');
+}
+
+function applyCoopVisitDimension(dim, initial = false) {
+  if (coop?.role !== 'guest') return;
+  const next = clampDimension(dim);
+  if (!initial && coopVisitDimension === next) return;
+  coopVisitDimension = next;
+  applyDimensionTheme();
+  resetWildPopulation();
+  updateHUD();
+  if (!initial && coop?.connected) {
+    const th = dimensionTheme(next);
+    showToast(`Your friend travelled to Dimension ${next} — ${th.name}. Following along!`, 'gold', th.icon);
+  }
+}
+
+function handleCoopMessage(session, msg) {
+  if (!coop || coop.session !== session || !msg || typeof msg !== 'object') return;
+  if (msg.type === 'coop-hello') {
+    const hello = sanitizeCoopHello(msg);
+    if (!hello) return;
+    const first = !coop.connected;
+    coop.remote = { ...hello };
+    if (first) {
+      coop.connected = true;
+      coop.status = coop.role === 'host'
+        ? `${hello.name} joined your meadow!`
+        : `You're in ${hello.name}'s meadow!`;
+      coopError = '';
+    }
+    if (coop.role === 'guest') {
+      applyCoopVisitDimension(hello.dimension, first);
+      if (first) {
+        // Arrive just ahead of the host (within their camera view), not behind them.
+        const fx = -Math.sin(hello.yaw), fz = -Math.cos(hello.yaw);
+        const rx = Math.cos(hello.yaw), rz = -Math.sin(hello.yaw);
+        const tx = Math.max(-BOUNDS_RADIUS, Math.min(BOUNDS_RADIUS, hello.x + fx * 3.0 + rx * 1.4));
+        const tz = Math.max(-BOUNDS_RADIUS, Math.min(BOUNDS_RADIUS, hello.z + fz * 3.0 + rz * 1.4));
+        world.focusOn(tx, tz);
+      }
+    }
+    world.setRemoteFriend({
+      name: hello.name, x: hello.x, z: hello.z, yaw: hello.yaw, companion: hello.companion,
+    });
+    if (first) {
+      startCoopMoves();
+      sendCoopMove();
+      updateHUD();
+      syncCoopUI();
+      showToast(coop.role === 'host'
+        ? `${hello.name} is visiting your meadow! Move around and hang out together.`
+        : `You're visiting ${hello.name}'s meadow! Say hi and explore together.`, 'gold', '🌍');
+      if (activeModal?.type === 'coop') closeModal();
+    }
+    return;
+  }
+  if (msg.type === 'coop-move') {
+    if (!coop.connected || !coop.remote) return;
+    const move = sanitizeCoopMove(msg);
+    if (!move) return;
+    if (coop.role === 'guest') applyCoopVisitDimension(move.dimension, false);
+    coop.remote = { ...coop.remote, ...move };
+    world.setRemoteFriend({
+      name: coop.remote.name, x: move.x, z: move.z, yaw: move.yaw, companion: move.companion,
+    });
+  }
+}
+
+function handleCoopClose(session) {
+  if (!coop || coop.session !== session) return;
+  if (coop.connected) {
+    const remoteName = coop.remote?.name || 'Your friend';
+    if (coop.role === 'host') endCoop(`${remoteName} left your meadow.`, '', '🌍');
+    else endCoop(`${remoteName} ended the meadow visit.`, '', '🌍');
+  } else {
+    failCoopConnect(session, 'The connection closed before the visit started.');
+  }
+}
+
+function makeCoopTransport(role) {
+  const session = new LiveTransport({
+    prefix: COOP_ROOM_PREFIX,
+    onCode: (code) => {
+      if (!coop || coop.session !== session) return;
+      coop.code = code;
+      if (activeModal?.type === 'coop') renderCoopModal();
+    },
+    onStatus: (status) => {
+      if (!coop || coop.session !== session) return;
+      coop.status = status;
+      if (activeModal?.type === 'coop') renderCoopModal();
+    },
+    onOpen: () => {
+      if (!coop || coop.session !== session) return;
+      coop.status = 'Friend connected — syncing your meadows…';
+      sendCoopHello();
+      if (activeModal?.type === 'coop') renderCoopModal();
+    },
+    onData: (msg) => handleCoopMessage(session, msg),
+    onClose: () => handleCoopClose(session),
+    onError: (err) => {
+      if (!coop || coop.session !== session) return;
+      if (coop.connected) {
+        if (coop.role === 'host') endCoop(`${coop.remote?.name || 'Your friend'} left your meadow.`, '', '🌍');
+        else endCoop(`${coop.remote?.name || 'Your friend'} ended the meadow visit.`, '', '🌍');
+        return;
+      }
+      failCoopConnect(session, coopErrorMessage(err));
+    },
+  });
+  return session;
+}
+
+function startCoopHost() {
+  if (coop || activeBattle || !started) return;
+  sfx.click();
+  coopError = '';
+  const session = makeCoopTransport('host');
+  coop = { role: 'host', session, code: '', status: 'Opening your meadow…', error: '', connected: false, remote: null };
+  session.host();
+  if (activeModal?.type === 'coop') renderCoopModal();
+}
+
+function startCoopJoin() {
+  if (coop || activeBattle || !started) return;
+  const code = normalizeLiveCode(activeModal?.coopJoinCode || '');
+  if (!code) {
+    coopError = 'Enter the 6-character room code your friend shared.';
+    if (activeModal?.type === 'coop') renderCoopModal();
+    return;
+  }
+  sfx.click();
+  coopError = '';
+  const session = makeCoopTransport('guest');
+  coop = { role: 'guest', session, code, status: `Connecting to ${code}…`, error: '', connected: false, remote: null };
+  session.join(code);
+  if (activeModal?.type === 'coop') renderCoopModal();
+}
+
+function endCoop(message = '', variant = '', icon = '🌍') {
+  const c = coop;
+  if (!c) return;
+  if (coopMoveTimer) { clearInterval(coopMoveTimer); coopMoveTimer = null; }
+  coop = null;
+  coopError = '';
+  try { c.session?.destroy(); } catch (err) { /* ignore */ }
+  world?.clearRemoteFriend?.();
+  if (c.role === 'guest') {
+    coopVisitDimension = null;
+    applyDimensionTheme();
+    resetWildPopulation();
+  }
+  updateHUD();
+  syncCoopUI();
+  if (activeModal?.type === 'coop') closeModal(true);
+  if (message) showToast(message, variant, icon);
+}
+
+function startFriendlyDuel(challenge, bfId) {
+  if (!challenge || !bfId || activeBattle) return;
+  const bf = getButterfly(bfId);
+  if (!bf) return;
+  const sp = getSpecies(bf);
+  if (bf.energy < BATTLE_ENERGY) {
+    sfx.click();
+    showToast(`${sp.name} is too tired to duel. Feed some nectar from your dock first.`, 'warn', '🍯');
+    return;
+  }
+  const c = challenge.critter;
+  sfx.unlock();
+  if (!spendBattleEnergy(bfId)) return;
+  const wild = createWild(c.speciesId, { level: c.level, variance: c.variance, seed: c.seed, id: `friend_${Date.now()}` });
+  wild.dimension = state.dimension;
+  stopActiveLoop();
+  activeModal = null;
+  els.modalRoot.innerHTML = '';
+  hidePrompt();
+  world.setInputEnabled(false);
+  closePopover(true);
+  world.pause();
+  activeBattle = new Battle(els.battleRoot, {
+    player: bf, wild, friendly: true, opponentName: challenge.name,
+    hooks: {
+      onExit: () => {
+        activeBattle = null;
+        world.resume();
+        if (started) world.setInputEnabled(true);
+        updateHUD();
+        renderDock();
+        setTimeout(flushEmergenceCelebrations, 360);
+      },
+    },
+  });
+  activeBattle.open();
+}
+
+// ===========================================================================
+// Friend Trades — shareable offer / return codes
+// ===========================================================================
+function openTradeModal(tab = 'offer', incoming = null) {
+  if (!started || activeModal || activeBattle) return;
+  closePopover(true);
+  hidePrompt();
+  world.setInputEnabled(false);
+  world.pause();
+  sfx.open();
+  const dock = getDock();
+  const companion = getCompanion();
+  const shareId = companion && dock.some((b) => b.id === companion.id) ? companion.id : (dock[0]?.id || null);
+  const validTab = tab === 'incoming' || tab === 'returns' ? tab : 'offer';
+  activeModal = {
+    type: 'trade', loop: null, tab: incoming ? 'incoming' : validTab,
+    incoming: incoming || null, shareId, selectedId: null, pasteError: '', inputCode: '', result: null,
+  };
+  renderTradeModal();
+}
+
+function tradeCritterCardHTML(critter, titleHTML, noteText = '') {
+  const wild = createWild(critter.speciesId, {
+    level: critter.level, variance: critter.variance, seed: critter.seed, id: 'trade_preview',
+  });
+  const sp = getSpecies(wild), rarity = getRarity(wild), stats = getStats(wild);
+  const sparkles = rarity.sparkle > 0 ? rarity.sparkle * 4 : 0;
+  return `<div class="duel-challenge-card rarity-${wild.rarity}">
+    <div class="duel-challenge-portrait"><canvas data-trade-preview-species="${escapeHtml(sp.id)}" data-trade-preview-seed="${Number(critter.seed) || 1}" data-sparkles="${sparkles}"></canvas></div>
+    <div class="duel-challenge-info">
+      <div class="duel-challenge-owner">${titleHTML}</div>
+      <h3>${escapeHtml(sp.name)} <span class="duel-ch-tags"><span class="rarity-text rarity-${wild.rarity}">${rarity.name}</span> · Lv. ${wild.level}</span></h3>
+      <div class="duel-ch-stats">
+        <span><small>${STAT_LABELS.hp}</small><b>${stats.hp}</b></span>
+        <span><small>${STAT_LABELS.atk}</small><b>${stats.atk}</b></span>
+        <span><small>${STAT_LABELS.def}</small><b>${stats.def}</b></span>
+        <span><small>${STAT_LABELS.spd}</small><b>${stats.spd}</b></span>
+        <span><small>${STAT_LABELS.evasion}</small><b>${stats.evasion}</b></span>
+      </div>
+      ${noteText ? `<p class="duel-ch-note">${escapeHtml(noteText)}</p>` : ''}
+    </div>
+  </div>`;
+}
+
+function tradeShareHeadHTML(icon, label, keeper, critter) {
+  const sp = getSpecies(critter), rarity = getRarity(critter);
+  return `<span>${icon} ${label}</span><strong>${escapeHtml(keeper || 'A keeper')}'s ${escapeHtml(sp.name)} · Lv. ${critter.level}</strong><span class="rarity-text rarity-${critter.rarity || rarity.id}">${rarity.name}</span>`;
+}
+
+function renderTradeShare(m, dock) {
+  if (!dock.length) {
+    return `<div class="duel-empty">Your dock is empty! Move a critter into your dock from the Aviary first, then come back to offer a trade.</div>`;
+  }
+  if (!m.shareId || !dock.some((b) => b.id === m.shareId)) m.shareId = dock[0].id;
+  const bf = getButterfly(m.shareId) || dock[0];
+  const code = encodeTradeOffer(playerName || 'A keeper', bf);
+  const link = code ? buildTradeLink(code) : '';
+  return `
+    <p class="duel-lede">Pick a critter from your dock to offer. A friend opens your link and chooses one of their own critters to trade back — they receive yours right away, then send you a return code so you receive theirs and the swap completes.</p>
+    <div class="section-title">Your dock · pick a critter to offer</div>
+    <div class="duel-fighter-grid">${dock.map((b) => duelOwnedCard(b, b.id === bf.id, 'data-trade-share')).join('')}</div>
+    <div class="duel-share-panel">
+      <div class="duel-share-head">${tradeShareHeadHTML('🔁', 'Offering', playerName, bf)}</div>
+      <label class="duel-field-label" for="trade-link-input">Trade link — send this to a friend</label>
+      <div class="duel-copy-row">
+        <input class="duel-copy-input" id="trade-link-input" type="text" readonly value="${escapeHtml(link)}" aria-label="Trade link" />
+        <button class="btn btn-gold duel-copy-btn" type="button" data-trade-copy="link">Copy Link</button>
+      </div>
+      <label class="duel-field-label" for="trade-code-input">Or share the short trade code</label>
+      <div class="duel-copy-row">
+        <input class="duel-copy-input" id="trade-code-input" type="text" readonly value="${escapeHtml(code || '')}" aria-label="Trade code" />
+        <button class="btn btn-secondary duel-copy-btn" type="button" data-trade-copy="code">Copy Code</button>
+      </div>
+      <p class="duel-share-note">Trade codes carry only your keeper name and the critter's species, level, stats seed, XP, bond and energy. Use each code with one friend; your critter stays yours until you open their return code.</p>
+    </div>`;
+}
+
+function renderTradeIncoming(m, dock) {
+  const pasteForm = (withLabel) => `
+    <form class="duel-paste-form" id="trade-paste-form">
+      ${withLabel ? '<label class="duel-field-label" for="trade-paste-input">Friend trade link or code</label>' : ''}
+      <div class="duel-copy-row">
+        <input class="duel-copy-input" id="trade-paste-input" type="text" autocomplete="off" spellcheck="false" placeholder="Paste a #trade= link or short code" value="${escapeHtml(m.inputCode || '')}" />
+        <button class="btn btn-primary duel-copy-btn" type="submit">Load Trade</button>
+      </div>
+      ${m.pasteError ? `<p class="duel-error">${escapeHtml(m.pasteError)}</p>` : ''}
+    </form>`;
+  if (!m.incoming) {
+    return `
+      <p class="duel-lede">Paste a Friend Trade link or code to view an offer or finish a swap. Trade with friends anywhere — rare bees, snails, dragonflies, butterflies and moths all welcome!</p>
+      ${pasteForm(true)}
+      <div class="duel-empty duel-hint-box">No trade loaded yet. Ask a friend to open <b>🔁 Friend Trade → Trade Offer</b>, then paste their link or code here.</div>`;
+  }
+  const ch = m.incoming;
+  if (ch.kind === 'offer') {
+    const owner = escapeHtml(ch.name || 'A friend');
+    const isSelf = sameTradeKeeper(ch.name, playerName);
+    if (m.selectedId && !dock.some((b) => b.id === m.selectedId)) m.selectedId = null;
+    const selected = m.selectedId ? getButterfly(m.selectedId) : null;
+    const canAccept = Boolean(selected && !isSelf);
+    const picker = dock.length
+      ? `<div class="duel-fighter-grid">${dock.map((b) => duelOwnedCard(b, b.id === m.selectedId, 'data-trade-pick')).join('')}</div>`
+      : `<div class="duel-empty">Your dock is empty! Move a critter into your dock from the Aviary first so you have something to trade back.</div>`;
+    const subLine = selected
+      ? `Give ${getSpecies(selected).name} · receive ${getSpecies(ch.critter).name}`
+      : 'choose a critter to give';
+    return `
+      ${tradeCritterCardHTML(ch.critter, `🔁 Trade offer from <b>${owner}</b>`, 'Choose one of your docked critters below to give in return. You receive this critter now; then send the return code so they receive yours.')}
+      ${isSelf ? '<p class="duel-error">This is your own trade offer — send the link to a friend instead of opening it yourself.</p>' : ''}
+      <div class="section-title">Your critter to give</div>
+      ${picker}
+      <div class="duel-actions-row">
+        <button class="btn btn-gold btn-catch" id="trade-accept-offer-btn" type="button" ${canAccept ? '' : 'disabled'} title="${canAccept ? 'Accept this trade' : 'Pick a critter from your dock'}">
+          <span>🤝 Accept Trade</span>
+          <span class="btn-sub">${escapeHtml(subLine)}</span>
+        </button>
+      </div>
+      <details class="duel-other-code">
+        <summary>Use a different trade code</summary>
+        ${pasteForm(false)}
+      </details>`;
+  }
+  if (ch.kind === 'return') {
+    const owner = escapeHtml(ch.name || 'A friend');
+    const to = escapeHtml(ch.to || 'a keeper');
+    const nameMatches = sameTradeKeeper(ch.to, playerName);
+    const owned = nameMatches ? state.collection.find((b) => tradeCritterMatches(b, ch.ref)) : null;
+    const giveDisplay = owned || ch.ref;
+    const giveSp = getSpecies(giveDisplay);
+    const receiveSp = getSpecies(ch.critter);
+    let blockMsg = '';
+    if (!nameMatches) blockMsg = `This return code is for keeper ${to}, but you're playing as ${escapeHtml(playerName || 'a different keeper')}.`;
+    else if (!owned) blockMsg = `You no longer have your offered ${giveSp.name} (it may have been released or traded), so this trade can't be completed.`;
+    const canComplete = Boolean(nameMatches && owned);
+    return `
+      ${tradeCritterCardHTML(giveDisplay, `📥 Trade completion from <b>${owner}</b>`, 'Opening this completes your trade: you give your offered critter and receive theirs.')}
+      ${tradeCritterCardHTML(ch.critter, `🎁 You will receive <b>${owner}</b>'s critter`, `${owner} already received your critter and sent this return code back to complete the swap.`)}
+      ${blockMsg ? `<p class="duel-error">${blockMsg}</p>` : ''}
+      <div class="duel-actions-row">
+        <button class="btn btn-gold btn-catch" id="trade-complete-btn" type="button" ${canComplete ? '' : 'disabled'} title="${canComplete ? 'Complete this trade' : 'Cannot complete this trade'}">
+          <span>✅ Complete Trade</span>
+          <span class="btn-sub">${canComplete ? `Give your ${escapeHtml(giveSp.name)} · receive ${escapeHtml(receiveSp.name)}` : 'trade unavailable'}</span>
+        </button>
+      </div>
+      <details class="duel-other-code">
+        <summary>Use a different trade code</summary>
+        ${pasteForm(false)}
+      </details>`;
+  }
+  return `<div class="duel-empty">That trade code could not be read.</div>${pasteForm(true)}`;
+}
+
+function tradeSwapHTML(gave, received) {
+  const a = getSpecies(gave), b = getSpecies(received);
+  const ar = getRarity(gave), br = getRarity(received);
+  return `<div class="trade-swap">
+    <div class="trade-side rarity-${gave.rarity || ar.id}">
+      <small>You gave</small>
+      <strong>${a.art.icon} ${escapeHtml(a.name)}</strong>
+      <span>${ar.name} · Lv. ${gave.level}</span>
+    </div>
+    <span class="trade-arrow" aria-hidden="true">⇄</span>
+    <div class="trade-side rarity-${received.rarity || br.id}">
+      <small>You received</small>
+      <strong>${b.art.icon} ${escapeHtml(b.name)}</strong>
+      <span>${br.name} · Lv. ${received.level}</span>
+    </div>
+  </div>`;
+}
+
+function renderTradeReturns() {
+  const list = Array.isArray(state.tradeReturns) ? state.tradeReturns : [];
+  if (!list.length) {
+    return `<div class="duel-empty">No pending returns. When you accept a friend's offer, the return link/code containing the critter you gave is saved here automatically — so you can copy it again any time until your friend completes the swap.</div>`;
+  }
+  const cards = list.map((r, i) => {
+    const gaveSp = SPECIES_BY_ID[r.gaveSpeciesId];
+    const recvSp = SPECIES_BY_ID[r.receivedSpeciesId];
+    if (!gaveSp || !recvSp) return '';
+    const gaveR = RARITIES[gaveSp.rarity], recvR = RARITIES[recvSp.rarity];
+    const link = buildTradeLink(r.code);
+    return `<article class="trade-return-card rarity-${gaveSp.rarity}">
+      <div class="trade-return-head">
+        <div class="trade-return-side"><small>You gave</small><strong>${gaveSp.art.icon} ${escapeHtml(gaveSp.name)} <span>${gaveR.name} · Lv. ${r.gaveLevel}</span></strong></div>
+        <span class="trade-arrow" aria-hidden="true">⇄</span>
+        <div class="trade-return-side"><small>For</small><strong>${recvSp.art.icon} ${escapeHtml(recvSp.name)} <span>${recvR.name} · Lv. ${r.receivedLevel}</span></strong></div>
+      </div>
+      <p class="duel-ch-note">Send this return link or code to <b>${escapeHtml(r.to)}</b> so they receive your ${escapeHtml(gaveSp.name)} and complete the swap.</p>
+      <label class="duel-field-label" for="trade-ret-link-${i}">Return link for ${escapeHtml(r.to)}</label>
+      <div class="duel-copy-row">
+        <input class="duel-copy-input" id="trade-ret-link-${i}" type="text" readonly value="${escapeHtml(link)}" aria-label="Return link for ${escapeHtml(r.to)}" />
+        <button class="btn btn-gold duel-copy-btn" type="button" data-trade-copy-dyn="trade-ret-link-${i}" data-trade-copy-label="Return link">Copy Link</button>
+      </div>
+      <label class="duel-field-label" for="trade-ret-code-${i}">Or the short return code</label>
+      <div class="duel-copy-row">
+        <input class="duel-copy-input" id="trade-ret-code-${i}" type="text" readonly value="${escapeHtml(r.code)}" aria-label="Return code for ${escapeHtml(r.to)}" />
+        <button class="btn btn-secondary duel-copy-btn" type="button" data-trade-copy-dyn="trade-ret-code-${i}" data-trade-copy-label="Return code">Copy Code</button>
+      </div>
+      <div class="trade-return-foot">
+        <button class="btn btn-ghost trade-return-dismiss" type="button" data-trade-dismiss="${i}" title="Remove this saved return code">Dismiss</button>
+      </div>
+    </article>`;
+  }).join('');
+  return `
+    <p class="duel-lede">These return codes hold critters you gave when you accepted a friend's offer. Send the link or code to finish the swap — it stays saved here until you dismiss it, even after closing or reloading the game.</p>
+    <div class="trade-return-list">${cards}</div>`;
+}
+
+function tradeUnlockNoteHTML(res) {
+  const from = Number(res.unlockedFrom) || 1;
+  const to = Number(res.unlockedTo) || 1;
+  if (to <= from) return '';
+  const label = to - from === 1 ? `Dimension ${to}` : `Dimensions ${from + 1}–${to}`;
+  return `<p class="trade-unlock-note">🌌 ${label} unlocked! Open the <b>Dimension</b> button in the HUD to travel to ${to - from === 1 ? 'it' : 'them'}.</p>`;
+}
+
+function renderTradeResult(m) {
+  const res = m.result;
+  const owner = escapeHtml(res.ownerName || 'your friend');
+  if (res.type === 'accepted') {
+    return `<div class="trade-result-panel">
+      <div class="trade-result-badge">🤝 Trade accepted!</div>
+      <p class="duel-lede">You received <b>${escapeHtml(getSpecies(res.received).name)}</b> from ${owner}. One last step: send this return link or code back so ${owner} receives your ${escapeHtml(getSpecies(res.gave).name)} and completes the swap.</p>
+      ${tradeSwapHTML(res.gave, res.received)}
+      ${res.isNewSpecies ? '<p class="trade-new-species">📖 New species added to your Field Guide!</p>' : ''}
+      ${tradeUnlockNoteHTML(res)}
+      <div class="duel-share-panel">
+        <div class="duel-share-head"><span>🔁 Return to ${owner}</span><strong>${escapeHtml(getSpecies(res.gave).name)} · Lv. ${res.gave.level}</strong></div>
+        <label class="duel-field-label" for="trade-return-link-input">Return link — send this back to ${owner}</label>
+        <div class="duel-copy-row">
+          <input class="duel-copy-input" id="trade-return-link-input" type="text" readonly value="${escapeHtml(res.returnLink || '')}" aria-label="Return trade link" />
+          <button class="btn btn-gold duel-copy-btn" type="button" data-trade-copy="return-link">Copy Link</button>
+        </div>
+        <label class="duel-field-label" for="trade-return-code-input">Or share the short return code</label>
+        <div class="duel-copy-row">
+          <input class="duel-copy-input" id="trade-return-code-input" type="text" readonly value="${escapeHtml(res.returnCode || '')}" aria-label="Return trade code" />
+          <button class="btn btn-secondary duel-copy-btn" type="button" data-trade-copy="return-code">Copy Code</button>
+        </div>
+        <p class="duel-share-note">Keep this code safe! It's how ${owner} claims your critter and hands theirs over — it's also saved under the 📤 Returns tab so you can copy it again any time.</p>
+      </div>
+      <div class="duel-actions-row">
+        <button class="btn btn-primary" type="button" data-close-modal>Done — back to the meadow</button>
+      </div>
+    </div>`;
+  }
+  return `<div class="trade-result-panel">
+    <div class="trade-result-badge">🎉 Trade complete!</div>
+    <p class="duel-lede">You gave <b>${escapeHtml(getSpecies(res.gave).name)}</b> and received <b>${escapeHtml(getSpecies(res.received).name)}</b> from ${owner}. The trade is all wrapped up — enjoy your new critter!</p>
+    ${tradeSwapHTML(res.gave, res.received)}
+    ${res.isNewSpecies ? '<p class="trade-new-species">📖 New species added to your Field Guide!</p>' : ''}
+    ${tradeUnlockNoteHTML(res)}
+    <div class="duel-actions-row">
+      <button class="btn btn-primary" type="button" data-close-modal>Back to the meadow</button>
+    </div>
+  </div>`;
+}
+
+function acceptTradeOffer() {
+  const m = activeModal;
+  if (!m || m.type !== 'trade' || !m.incoming || m.incoming.kind !== 'offer') return;
+  const incoming = m.incoming;
+  if (sameTradeKeeper(incoming.name, playerName)) {
+    sfx.click();
+    showToast("That's your own trade offer — send the link to a friend instead.", 'warn', '🔁');
+    return;
+  }
+  const bf = m.selectedId ? getButterfly(m.selectedId) : null;
+  if (!bf || !state.dock.includes(bf.id)) {
+    sfx.click();
+    showToast('Pick a critter from your dock to give in return.', 'warn', '🔁');
+    return;
+  }
+  const gaveSnapshot = { ...bf };
+  const res = tradeCritters(bf.id, incoming.critter);
+  if (!res.ok) {
+    sfx.click();
+    showToast('Could not complete that trade.', 'warn', '🔁');
+    return;
+  }
+  const returnCode = encodeTradeReturn(playerName || 'A keeper', gaveSnapshot, incoming.name, incoming.critter);
+  const returnLink = returnCode ? buildTradeLink(returnCode) : '';
+  if (returnCode) {
+    addTradeReturn({
+      code: returnCode,
+      to: incoming.name,
+      gaveSpeciesId: gaveSnapshot.speciesId,
+      gaveLevel: gaveSnapshot.level,
+      receivedSpeciesId: incoming.critter.speciesId,
+      receivedLevel: incoming.critter.level,
+    });
+  }
+  m.result = {
+    type: 'accepted', ownerName: incoming.name, gave: gaveSnapshot, received: res.received,
+    returnCode, returnLink, isNewSpecies: res.isNewSpecies,
+    unlockedFrom: res.unlockedBefore, unlockedTo: res.unlockedAfter,
+  };
+  sfx.levelUp();
+  sfx.pickup();
+  showToast(`Trade accepted! You received ${getSpecies(incoming.critter).name}. Return code saved under Returns — send it to ${incoming.name}.`, 'gold', '🤝');
+  renderTradeModal();
+}
+
+function completeTradeReturn() {
+  const m = activeModal;
+  if (!m || m.type !== 'trade' || !m.incoming || m.incoming.kind !== 'return') return;
+  const ch = m.incoming;
+  if (!sameTradeKeeper(ch.to, playerName)) {
+    sfx.click();
+    showToast(`This return code is for keeper ${ch.to}.`, 'warn', '🔁');
+    renderTradeModal();
+    return;
+  }
+  const owned = state.collection.find((b) => tradeCritterMatches(b, ch.ref));
+  if (!owned) {
+    sfx.click();
+    showToast(`You no longer have the ${getSpecies(ch.ref).name} you offered for this trade.`, 'warn', '🔁');
+    renderTradeModal();
+    return;
+  }
+  const gaveSnapshot = { ...owned };
+  const res = tradeCritters(owned.id, ch.critter);
+  if (!res.ok) {
+    sfx.click();
+    showToast('Could not complete that trade.', 'warn', '🔁');
+    return;
+  }
+  m.result = {
+    type: 'completed', ownerName: ch.name, gave: gaveSnapshot, received: res.received, isNewSpecies: res.isNewSpecies,
+    unlockedFrom: res.unlockedBefore, unlockedTo: res.unlockedAfter,
+  };
+  sfx.levelUp();
+  sfx.pickup();
+  showToast(`Trade complete! You received ${getSpecies(ch.critter).name} from ${ch.name}.`, 'gold', '🎉');
+  renderTradeModal();
+}
+
+function renderTradeModal() {
+  if (!activeModal || activeModal.type !== 'trade') return;
+  const m = activeModal;
+  const dock = getDock();
+  let body = '';
+  let tabs = '';
+  if (m.result) {
+    body = renderTradeResult(m);
+  } else {
+    const tab = ['incoming', 'returns'].includes(m.tab) ? m.tab : 'offer';
+    m.tab = tab;
+    body = tab === 'incoming' ? renderTradeIncoming(m, dock) : tab === 'returns' ? renderTradeReturns() : renderTradeShare(m, dock);
+    const returnsCount = Array.isArray(state.tradeReturns) ? state.tradeReturns.length : 0;
+    tabs = `<div class="tabs duel-tabs" role="tablist">
+      <button class="tab-btn ${tab === 'offer' ? 'active' : ''}" type="button" role="tab" aria-selected="${tab === 'offer'}" data-trade-tab="offer">🔁 Trade Offer</button>
+      <button class="tab-btn ${tab === 'incoming' ? 'active' : ''}" type="button" role="tab" aria-selected="${tab === 'incoming'}" data-trade-tab="incoming">📥 Incoming Trade${m.incoming ? ' <span>1</span>' : ''}</button>
+      <button class="tab-btn ${tab === 'returns' ? 'active' : ''}" type="button" role="tab" aria-selected="${tab === 'returns'}" data-trade-tab="returns">📤 Returns${returnsCount ? ` <span>${returnsCount}</span>` : ''}</button>
+    </div>`;
+  }
+  els.modalRoot.innerHTML = `
+    <div class="modal-backdrop" data-backdrop>
+      <div class="modal duel-modal trade-modal" role="dialog" aria-modal="true" aria-label="Friend Trades">
+        <button class="modal-close" type="button" aria-label="Close friend trades" data-close-modal>×</button>
+        <div class="duel-head">
+          <div class="eyebrow">Share the meadow</div>
+          <h2>🔁 Friend Trades</h2>
+          <p>Swap critters with friends anywhere — offer one from your dock, share a trade link, and complete the swap with a return code. No server or sign-in needed.</p>
+        </div>
+        ${tabs}
+        <div class="duel-body">${body}</div>
+      </div>
+    </div>`;
+  $$('[data-duel-portrait]', els.modalRoot).forEach((c) => {
+    const bf = getButterfly(c.dataset.duelPortrait);
+    if (!bf) return;
+    renderPortrait(c, bf, { fill: 0.9, offsetY: -2, sparkles: Number(c.dataset.sparkles) || 0, time: 1.1 });
+  });
+  $$('[data-trade-preview-species]', els.modalRoot).forEach((c) => {
+    renderPortrait(c, { speciesId: c.dataset.tradePreviewSpecies, seed: Number(c.dataset.tradePreviewSeed) || 1 }, {
+      fill: 0.9, offsetY: -2, sparkles: Number(c.dataset.sparkles) || 0, time: 1.1,
+    });
+  });
+  const backdrop = $('[data-backdrop]', els.modalRoot);
+  backdrop.addEventListener('click', (e) => { if (e.target === backdrop) closeModal(); });
+  $$('[data-close-modal]', backdrop).forEach((b) => b.addEventListener('click', () => { sfx.click(); closeModal(); }));
+  $$('[data-trade-tab]', backdrop).forEach((b) => b.addEventListener('click', () => {
+    if (!activeModal || activeModal.type !== 'trade' || activeModal.tab === b.dataset.tradeTab || activeModal.result) return;
+    sfx.click();
+    activeModal.tab = b.dataset.tradeTab;
+    activeModal.pasteError = '';
+    renderTradeModal();
+  }));
+  $$('[data-trade-share]', backdrop).forEach((b) => b.addEventListener('click', () => {
+    if (!activeModal || activeModal.type !== 'trade') return;
+    sfx.click();
+    activeModal.shareId = b.dataset.tradeShare;
+    renderTradeModal();
+  }));
+  $$('[data-trade-pick]', backdrop).forEach((b) => b.addEventListener('click', () => {
+    if (!activeModal || activeModal.type !== 'trade' || b.disabled) return;
+    sfx.click();
+    activeModal.selectedId = b.dataset.tradePick;
+    renderTradeModal();
+  }));
+  const copyInputs = {
+    link: '#trade-link-input', code: '#trade-code-input',
+    'return-link': '#trade-return-link-input', 'return-code': '#trade-return-code-input',
+  };
+  const copyLabels = {
+    link: 'Trade link', code: 'Trade code', 'return-link': 'Return link', 'return-code': 'Return code',
+  };
+  $$('[data-trade-copy]', backdrop).forEach((b) => b.addEventListener('click', () => {
+    const which = b.dataset.tradeCopy;
+    const input = $(copyInputs[which] || '', els.modalRoot);
+    if (input) copyDuelText(input.value, copyLabels[which] || 'Code', input);
+  }));
+  $$('[data-trade-copy-dyn]', backdrop).forEach((b) => b.addEventListener('click', () => {
+    const input = $(`#${b.dataset.tradeCopyDyn}`, els.modalRoot);
+    if (input) copyDuelText(input.value, b.dataset.tradeCopyLabel || 'Code', input);
+  }));
+  $$('[data-trade-dismiss]', backdrop).forEach((b) => b.addEventListener('click', () => {
+    const idx = Number(b.dataset.tradeDismiss);
+    const rec = Array.isArray(state.tradeReturns) ? state.tradeReturns[idx] : null;
+    if (!rec) return;
+    if (b.dataset.confirm !== '1') {
+      sfx.click();
+      b.dataset.confirm = '1';
+      b.classList.add('armed');
+      b.textContent = 'Click again to dismiss';
+      return;
+    }
+    sfx.click();
+    dismissTradeReturn(rec.code);
+    showToast('Saved return code dismissed.', '', '🔁');
+    renderTradeModal();
+  }));
+  const pasteForm = $('#trade-paste-form', backdrop);
+  if (pasteForm) {
+    pasteForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (!activeModal || activeModal.type !== 'trade') return;
+      const input = $('#trade-paste-input', pasteForm);
+      const raw = input?.value || '';
+      activeModal.inputCode = raw;
+      const decoded = decodeTradeCode(raw);
+      if (!decoded) {
+        activeModal.pasteError = 'That trade code or link could not be read — check it was copied completely.';
+        renderTradeModal();
+        return;
+      }
+      sfx.click();
+      activeModal.incoming = decoded;
+      activeModal.selectedId = null;
+      activeModal.tab = 'incoming';
+      activeModal.pasteError = '';
+      activeModal.inputCode = '';
+      activeModal.result = null;
+      renderTradeModal();
+    });
+  }
+  $('#trade-accept-offer-btn', backdrop)?.addEventListener('click', acceptTradeOffer);
+  $('#trade-complete-btn', backdrop)?.addEventListener('click', completeTradeReturn);
 }
 
 function openAviary(tab = 'aviary') {
@@ -1194,7 +3068,12 @@ function buildAviaryCard(bf, inDock, isOut) {
   const sp = getSpecies(bf), rarity = getRarity(bf), stats = getStats(bf), xp = xpInfo(bf);
   const full = bf.energy >= 100, noNectar = state.nectar < FEED_COST;
   const feedDisabled = full || noNectar;
-  const feedTitle = full ? 'Already full of energy' : noNectar ? 'Not enough nectar' : 'Restores 30 energy, +16 XP and +5 bond';
+  const feedTitle = full ? 'Already full of energy' : noNectar ? 'Not enough nectar' : `Restores 30 energy, +${feedXp(state.dimension)} XP and +5 bond`;
+  const goldenDisabled = state.goldenNectar <= 0;
+  const goldenXp = goldenNectarXp(state.dimension);
+  const goldenTitle = state.goldenNectar <= 0
+    ? 'No Golden Nectar — greet honeybees or dragonflies in the meadow to collect some'
+    : `Grants +${goldenXp} XP and +${GOLDEN_NECTAR_BOND} bond`;
   let dockBtn;
   if (inDock) dockBtn = `<button class="btn btn-ghost" type="button" data-avi-action="dock" data-id="${bf.id}">To Aviary</button>`;
   else dockBtn = `<button class="btn btn-secondary" type="button" data-avi-action="dock" data-id="${bf.id}" ${state.dock.length >= DOCK_MAX ? 'disabled title="Your dock is full"' : ''}>${state.dock.length >= DOCK_MAX ? 'Dock full' : 'Move to Dock'}</button>`;
@@ -1219,10 +3098,11 @@ function buildAviaryCard(bf, inDock, isOut) {
       <div class="pop-bar-row"><span class="pop-bar-label"><span class="pop-heart">♥</span> Bond</span><div class="bar-track"><div class="bar-fill bond" style="width:${bf.bond}%"></div></div><span class="pop-bar-val">${bf.bond} / 100</span></div>
     </div>
     <div class="guide-meta-row">
-      <span class="mini-stat">Vigor ${stats.hp}</span><span class="mini-stat">Attack ${stats.atk}</span><span class="mini-stat">Guard ${stats.def}</span><span class="mini-stat">Swift ${stats.spd}</span>
+      <span class="mini-stat">Vigor ${stats.hp}</span><span class="mini-stat">Attack ${stats.atk}</span><span class="mini-stat">Guard ${stats.def}</span><span class="mini-stat">Swift ${stats.spd}</span><span class="mini-stat">Evasion ${stats.evasion}</span>
     </div>
     <div class="avi-actions">
       <button class="btn btn-gold" type="button" data-avi-action="feed" data-id="${bf.id}" ${feedDisabled ? 'disabled' : ''} title="${feedTitle}">🍯 ${full ? 'Full' : `Feed · ${FEED_COST}`}</button>
+      <button class="btn btn-golden" type="button" data-avi-action="golden-feed" data-id="${bf.id}" ${goldenDisabled ? 'disabled' : ''} title="${goldenTitle}">✨ Golden · ${state.goldenNectar}</button>
       ${inDock ? `<button class="btn btn-secondary" type="button" data-avi-action="companion" data-id="${bf.id}">${isOut ? 'Call Back' : 'Set Out'}</button>` : ''}
       ${dockBtn}
       <button class="btn btn-release" type="button" data-avi-action="release" data-id="${bf.id}" title="Set ${sp.name} free to make room in the ${COLLECTION_MAX}-critter collection">Release</button>
@@ -1272,7 +3152,7 @@ function buildGuideCard(sp) {
     <p class="guide-desc guide-host">${sp.hasCaterpillar ? `🐛 Caterpillar food: ${sp.host}` : `🏞️ Habitat: ${sp.host} · Catch wild in the meadow`}</p>
     <div class="guide-meta-row">
       <span class="guide-count">Base stats (Lv. ${RARITIES[sp.rarity].levels[0]}):</span>
-      <span class="mini-stat">Vigor ${stats.hp}</span><span class="mini-stat">Attack ${stats.atk}</span><span class="mini-stat">Guard ${stats.def}</span><span class="mini-stat">Swift ${stats.spd}</span>
+      <span class="mini-stat">Vigor ${stats.hp}</span><span class="mini-stat">Attack ${stats.atk}</span><span class="mini-stat">Guard ${stats.def}</span><span class="mini-stat">Swift ${stats.spd}</span><span class="mini-stat">Evasion ${stats.evasion}</span>
     </div>
     <p class="guide-desc" style="font-size:11.5px;font-style:italic;opacity:.8">✦ ${sp.fact}</p>
   </article>`;
@@ -1285,13 +3165,15 @@ function buildNurseryCard(item) {
   const canFeed = state.leaves >= FEED_LEAVES_COST;
   const atCap = state.collection.length >= COLLECTION_MAX;
   const remaining = Math.max(0, FEEDS_TO_PUPATE - item.feeds);
+  const itemDim = clampDimension(item.dimension ?? 1);
+  const [lo, hi] = wildLevelRange(sp.rarity, itemDim);
   const bottom = isChrys
     ? `<div class="nursery-progress">
          <span class="np-label">${sp.kind === 'moth' ? 'Cocoon' : 'Chrysalis'}</span>
          <div class="bar-track"><div class="bar-fill xp" style="width:100%"></div></div>
          <b class="np-count" data-countdown="${item.id}">…</b>
        </div>
-       <div class="nursery-actions"><span class="nursery-emerging">✨ Emerging as a ${KIND_LABEL[sp.kind].toLowerCase()} · random Lv. ${rarity.levels[0]}–${rarity.levels[1]}</span></div>
+       <div class="nursery-actions"><span class="nursery-emerging">✨ Emerging as a ${KIND_LABEL[sp.kind].toLowerCase()} · Lv. ${lo}–${hi}${itemDim > 1 ? ` · Dim. ${itemDim}` : ''}</span></div>
        <p class="nursery-note">${atCap ? `Collection full (${COLLECTION_MAX}/${COLLECTION_MAX}) — release a critter from the Aviary and this ${pupa} will open right away.` : 'It will open on its own — feel free to keep exploring while it pupates.'}</p>`
     : `<div class="nursery-progress">
          <span class="np-label">Munch progress</span>
@@ -1399,6 +3281,8 @@ function renderAviary(preserveScroll = false) {
             <span class="summary-pill${state.collection.length >= COLLECTION_MAX ? ' is-full' : ''}">🦋 Collection <strong>${state.collection.length}/${COLLECTION_MAX}</strong></span>
             <span class="summary-pill">📖 Species <strong>${discoveredCount()}/${TOTAL_SPECIES}</strong></span>
             <span class="summary-pill">🍯 Nectar <strong>${state.nectar}</strong></span>
+            <span class="summary-pill">✨ Golden <strong>${state.goldenNectar}</strong></span>
+            <span class="summary-pill">🍬 Bait <strong>${state.bait}</strong></span>
             <span class="summary-pill">🍃 Leaves <strong>${state.leaves}</strong></span>
           </div>
         </header>
@@ -1495,6 +3379,15 @@ function renderAviary(preserveScroll = false) {
       }
       sfx.feed();
       showToast(`${sp.name}: +${res.energyGained} energy · +${res.xpGain} XP · +${FEED_BOND_DISPLAY} bond`, 'good', '🍯');
+      if (res.levelUps > 0) { sfx.levelUp(); showToast(`Level up! ${sp.name} reached Lv. ${res.newLevel}.`, 'gold', '✨'); }
+    } else if (action === 'golden-feed') {
+      const res = feedGoldenNectar(id);
+      if (!res.ok) {
+        if (res.reason === 'none') showToast('No Golden Nectar! Greet honeybees or dragonflies in the meadow to collect some.', 'warn', '✨');
+        return;
+      }
+      sfx.feed();
+      showToast(`${sp.name}: Golden Nectar · +${res.xpGain} XP · +${res.bondGain} bond`, 'good', '✨');
       if (res.levelUps > 0) { sfx.levelUp(); showToast(`Level up! ${sp.name} reached Lv. ${res.newLevel}.`, 'gold', '✨'); }
     } else if (action === 'dock') {
       const res = toggleDock(id);
@@ -1647,13 +3540,17 @@ function renderHelp() {
           <p>A pocket guide to gliding, catching, raising caterpillars and friendly duels — ${SPECIES_BY_KIND.butterfly.length} butterflies, ${SPECIES_BY_KIND.moth.length} moths, plus ${SPECIES_BY_KIND.bee.length} special bees, ${SPECIES_BY_KIND.snail.length} snails &amp; ${SPECIES_BY_KIND.dragonfly.length} dragonflies.</p>
         </div>
         <div class="help-grid">
-          <div class="help-card"><span class="help-ico">🧭</span><div><h3>Glide around the meadow</h3><p><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> or arrow keys to glide, <kbd>Shift</kbd> to dash. Drag to look around and scroll to zoom. Click the <b>Meadow Map</b> to fly there. Wild butterflies, moths, caterpillars and hidden pupae keep regenerating around the meadow — and snails, bees &amp; dragonflies are friendly locals you can say hello to. Rare <b>special bees, snails and dragonflies</b> shimmer in the meadow and can be approached and caught too!</p></div></div>
-          <div class="help-card"><span class="help-ico">🦋</span><div><h3>Approach &amp; catch</h3><p>Get close to a wild butterfly, moth, special bee, snail or dragonfly — when a glowing ring appears, press <kbd>E</kbd>, click it, or use the approach prompt. Catch odds depend on rarity; a failed swing lets it escape for a while. Your collection is capped at <b>${COLLECTION_MAX}</b> adults, so release critters you don't need to make room.</p></div></div>
-          <div class="help-card"><span class="help-ico">⚔️</span><div><h3>Send out a critter to duel</h3><p>In an encounter, choose <b>Send Out</b> instead of catching. Pick a fighter from your dock and duel side-by-side. Dueling costs ${BATTLE_ENERGY} energy; winning earns nectar, XP and calms the wild critter, boosting its catch chance by up to +34%.</p></div></div>
-          <div class="help-card"><span class="help-ico">🍯</span><div><h3>Feed your dock</h3><p>Tap a critter in your dock, then <b>Feed Nectar</b> (${FEED_COST} nectar): +${FEED_ENERGY} energy, +${FEED_XP} XP and +${FEED_BOND} bond. Tired critters (under ${BATTLE_ENERGY} energy) can't duel until fed. Feeding can trigger a level-up!</p></div></div>
+          <div class="help-card"><span class="help-ico">🧭</span><div><h3>Glide around the meadow</h3><p><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> or arrow keys to glide, <kbd>Shift</kbd> to dash. Drag to look around and scroll to zoom. Click the <b>Meadow Map</b> to fly there. Wild butterflies, moths, caterpillars and hidden pupae keep regenerating around the meadow — and snails, bees &amp; dragonflies are friendly locals you can say hello to: look for their peach, gold and teal markers on the map. Rare <b>special bees, snails and dragonflies</b> shimmer in the meadow as diamond gems and can be approached and caught too!</p></div></div>
+          <div class="help-card"><span class="help-ico">🦋</span><div><h3>Approach &amp; catch</h3><p>Get close to a wild butterfly, moth, special bee, snail or dragonfly — when a glowing ring appears, press <kbd>E</kbd>, click it, or use the approach prompt. Catch odds depend on rarity; a failed swing lets it escape for a while. Your collection is capped at <b>${COLLECTION_MAX}</b> adults, so release critters you don't need to make room.<br><br><b>Sweet Bait 🍬</b> — in an encounter, press <b>Scatter Sweet Bait</b> before swinging to sharply raise catch chance (to at least <b>${Math.round(BAIT_MIN_CHANCE * 100)}%</b>, up to 97%) without needing to win a duel. You start with ${BAIT_START}; garden snails share more.</p></div></div>
+          <div class="help-card"><span class="help-ico">⚔️</span><div><h3>Send out a critter to duel</h3><p>In an encounter, choose <b>Send Out</b> instead of catching. Pick a fighter from your dock and duel side-by-side. Dueling costs ${BATTLE_ENERGY} energy; winning earns nectar, XP and calms the wild critter, boosting its catch chance by up to +34%.<br><br><b>Stats:</b> Vigor (HP), Attack, Guard (damage reduction), Swift (turn order) and <b>Evasion</b> — a chance to dodge an incoming attack outright, pitting the defender's Evasion against the attacker's Swift.</p></div></div>
+          <div class="help-card"><span class="help-ico">🍯</span><div><h3>Feed your dock</h3><p>Tap a critter in your dock, then <b>Feed Nectar</b> (${FEED_COST} nectar): +${FEED_ENERGY} energy, +${feedXp()} XP and +${FEED_BOND} bond in every dimension. Tired critters (under ${BATTLE_ENERGY} energy) can't duel until fed. Feeding can trigger a level-up!<br><br><b>Golden Nectar ✨</b> is a special honey from <b>honeybees and dragonflies</b> — feed a drop to any critter for <b>+${goldenNectarXp(state.dimension)} XP</b> and +${GOLDEN_NECTAR_BOND} bond in Dimension ${clampDimension(state.dimension)}. Golden Nectar gives <b>20% more XP in every new dimension</b> (+${goldenNectarXp(1)} in D1, +${goldenNectarXp(2)} in D2, +${goldenNectarXp(3)} in D3, ...). Regular feed XP and duel XP stay the same. It costs no regular nectar, works even at full energy, and critters have <b>no level cap (${formatLevelCap()})</b>.</p></div></div>
+          <div class="help-card"><span class="help-ico">🌌</span><div><h3>Endless dimensions</h3><p>When any critter reaches <b>Lv. ${DIMENSION_LEVEL_STEP}</b>, <b>Dimension 2</b> unlocks. Reach <b>Lv. ${DIMENSION_LEVEL_STEP * 2}</b> with any critter to unlock Dimension 3, then Lv. ${DIMENSION_LEVEL_STEP * 3}, and so on forever. Every dimension has its own colour palette and wild critters <b>+${DIMENSION_LEVEL_STEP} levels</b> stronger; wild levels stay fixed per dimension. Golden Nectar gives <b>20% more XP each new dimension</b>, while critters can keep levelling forever with <b>no level cap (${formatLevelCap()})</b>. Travel any time from the <b>Dimension</b> button in the HUD.</p></div></div>
+          <div class="help-card"><span class="help-ico">⚔️</span><div><h3>Friend Duels</h3><p>Open the <b>⚔️</b> button in the HUD for two modes. <b>Share a Challenge / Battle a Friend</b> sends a link or code so anyone can battle an AI copy of your docked critter anytime. <b>🟢 Live Duel</b> creates a 6-character room code — your friend joins with the code and you fight in real time over WebRTC, each controlling your own critter and picking a move every turn. Live duels need both players online with internet access; both modes cost ${BATTLE_ENERGY} energy and wins earn nectar, XP and bond.</p></div></div>
+          <div class="help-card"><span class="help-ico">🌍</span><div><h3>Meadow Visits (co-op)</h3><p>Open the <b>🌍</b> button in the HUD to hang out in a friend's live meadow! <b>Open My Meadow</b> creates a 6-character room code; your friend opens the same panel, enters the code and joins you. You'll see each other's keeper and set-out companion moving around in real time — glide together, explore and say hi. The guest sees the host's meadow dimension and wildlife, while both keep their own critters, collection, rewards and save. Live visits need both players online with internet access; click the visit pill at the top or open 🌍 to leave.</p></div></div>
+          <div class="help-card"><span class="help-ico">🔁</span><div><h3>Friend Trades</h3><p>Open the <b>🔁</b> button in the HUD to trade critters with friends. Offer any docked critter and share the trade link/code; your friend opens it, picks one of their docked critters to give in return, and receives yours right away. They then get a return code — saved under the <b>📤 Returns</b> tab so it can't be lost — and you open it to hand over your offered critter, receive theirs and complete the swap. High-level traded critters immediately unlock matching dimensions. Trades preserve species, level, stats seed, XP, bond and energy, work at the ${COLLECTION_MAX}-critter cap, and need no server.</p></div></div>
           <div class="help-card"><span class="help-ico">🏡</span><div><h3>Dock of five, 100 collection &amp; Release</h3><p>Your dock holds five adults; extra catches wait in the aviary. The whole collection (dock + aviary) is capped at <b>${COLLECTION_MAX}</b> critters — catches and emergences pause at ${COLLECTION_MAX}/${COLLECTION_MAX} until you <b>Release</b> one from a card or dock popover. Released critters head back into the meadow and free a slot; releasing a full collection lets waiting chrysalises open right away.</p></div></div>
           <div class="help-card"><span class="help-ico">✨</span><div><h3>Set out a companion</h3><p>Use <b>Set Out</b> on a docked critter to have it flutter or crawl beside you in the meadow. Rare, Epic and Legendary species really do sparkle — the rarer they are, the stronger and sparklier.</p></div></div>
-          <div class="help-card wide"><span class="help-ico">🐛</span><div><h3>Caterpillars, hidden chrysalises &amp; meadow friends</h3><p>Every butterfly and moth starts life as a caterpillar! Pick up wiggly caterpillars near flower drifts (lime dots on the map), then feed them leaves in the <b>Nursery</b> — ${FEED_LEAVES_COST} leaves per meal, ${FEEDS_TO_PUPATE} meals to pupate into a jade chrysalis or silken cocoon. They open on their own about ${Math.round(CHRYSALIS_MS / 1000)}s later at a random level. Leaves regrow every ${Math.round(LEAVES_REGEN_MS / 1000)}s, up to ${LEAVES_CAP}. Special bees, snails &amp; dragonflies (diamond gems on the map) don't pass through a nursery — catch them wild!<br><br><b>Hidden pupae:</b> keep an eye out for a glint tucked under a tree, flower drift or leafy nook — a wild chrysalis or cocoon you can investigate with <kbd>E</kbd> and take to the Nursery (it's already pupated and emerges in roughly 15–25s).<br><br><b>Meadow friends:</b> get close to an ordinary garden snail 🐌, honeybee 🐝 or dragonfly 🐉 and press <kbd>E</kbd> to say hello. A snail shares a leaf (+1 🍃), a bee shares honeydew (+1 🍯), and a dragonfly brings both (+1 🍯 &amp; +1 🍃) — then each needs a short rest before another greeting.</p></div></div>
+          <div class="help-card wide"><span class="help-ico">🐛</span><div><h3>Caterpillars, hidden chrysalises &amp; meadow friends</h3><p>Every butterfly and moth starts life as a caterpillar! Pick up wiggly caterpillars near flower drifts (lime dots on the map), then feed them leaves in the <b>Nursery</b> — ${FEED_LEAVES_COST} leaves per meal, ${FEEDS_TO_PUPATE} meals to pupate into a jade chrysalis or silken cocoon. They open on their own about ${Math.round(CHRYSALIS_MS / 1000)}s later at a random level. Leaves regrow every ${Math.round(LEAVES_REGEN_MS / 1000)}s, up to ${LEAVES_CAP}. Special bees, snails &amp; dragonflies (diamond gems on the map) don't pass through a nursery — catch them wild!<br><br><b>Hidden pupae:</b> keep an eye out for a glint tucked under a tree, flower drift or leafy nook — a wild chrysalis or cocoon you can investigate with <kbd>E</kbd> and take to the Nursery (it's already pupated and emerges in roughly 15–25s).<br><br><b>Meadow friends:</b> get close to an ordinary garden snail 🐌, honeybee 🐝 or dragonfly 🐉 and press <kbd>E</kbd> to say hello. A snail shares a leaf and a pinch of <b>Sweet Bait</b> (+1 🍃 &amp; +1 🍬), a honeybee shares a drop of <b>Golden Nectar</b> (+1 ✨ — feed it to a critter for bonus XP), and a dragonfly brings nectar, a leaf and a drop of <b>Golden Nectar</b> (+1 🍯 &amp; +1 🍃 &amp; +1 ✨) — then each needs a short rest before another greeting.</p></div></div>
         </div>
         <div class="help-rarity">
           <h3>Rarity &amp; strength</h3>
@@ -1671,17 +3568,24 @@ function renderHelp() {
           <span class="summary-pill">🕊️ Released <strong>${state.stats.released || 0}</strong></span>
           <span class="summary-pill">🏆 Duels won <strong>${state.stats.battlesWon}</strong></span>
           <span class="summary-pill">🍯 Feeds <strong>${state.stats.fed}</strong></span>
+          <span class="summary-pill">✨ Golden Nectar fed <strong>${state.stats.goldenNectarFed || 0}</strong></span>
+          <span class="summary-pill">🔁 Trades <strong>${state.stats.traded || 0}</strong></span>
+          <span class="summary-pill">🍬 Bait used <strong>${state.stats.baitUsed || 0}</strong></span>
           <span class="summary-pill">🐛 Raised <strong>${state.stats.raised || 0}</strong></span>
           <span class="summary-pill">✨ Hidden finds <strong>${state.stats.foundChrysalises || 0}</strong></span>
           <span class="summary-pill">👋 Friends greeted <strong>${state.stats.friendsGreeted || 0}</strong></span>
           <span class="summary-pill">📖 Species <strong>${discoveredCount()}/${TOTAL_SPECIES}</strong></span>
+          <span class="summary-pill">${dimensionIcon(state.dimension)} Dimension <strong>${state.dimension} · ${dimensionName(state.dimension)}</strong></span>
         </div>
+        <div class="help-save-note">Playing as <b id="help-player-name"></b> — your meadow is saved under this keeper name. Resetting erases only this name's save.</div>
         <div class="help-actions">
           <button class="reset-btn" type="button" id="reset-btn">Reset meadow progress</button>
           <button class="btn btn-primary" type="button" data-close-modal>Back to the ${isAbove ? 'title' : 'meadow'}</button>
         </div>
       </div>
     </div>`;
+  const helpName = $('#help-player-name', els.modalRoot);
+  if (helpName) helpName.textContent = playerName || 'this keeper';
   const backdrop = $('[data-backdrop]', els.modalRoot);
   backdrop.addEventListener('click', (e) => { if (e.target === backdrop) closeModal(); });
   $$('[data-close-modal]', backdrop).forEach((b) => b.addEventListener('click', () => { sfx.click(); closeModal(); }));
@@ -1702,12 +3606,15 @@ function renderHelp() {
       return;
     }
     helpResetArmed = false;
+    if (coop) endCoop('', '', '');
     resetGame();
+    applyDimensionTheme();
     resetWildPopulation();
     emergenceQueue = [];
     if (getCompanion()) world.setCompanion(null);
     closeModal(true);
-    showToast('A fresh meadow! Your collection, dock, nursery and nectar have been reset.', 'good', '🌱');
+    showToast('A fresh meadow! Pick a new starter butterfly.', 'good', '🌱');
+    setTimeout(() => window.location.reload(), 700);
   });
 }
 
@@ -1813,12 +3720,56 @@ function drawMinimap() {
     ctx.strokeStyle = 'rgba(30,56,36,.8)'; ctx.lineWidth = 0.9;
     ctx.beginPath(); ctx.arc(x + wig, y, 3.5, 0, Math.PI * 2); ctx.stroke();
   }
+  // friendly meadow locals — honeybee (gold hexagon), snail (peach spiral) and dragonfly (teal wings)
+  for (const fr of snap.friends || []) {
+    const x = C + fr.x * sc, y = C + fr.z * sc;
+    const bob = fr.happy ? Math.sin(t * 8 + fr.x) * 0.8 : 0;
+    if (fr.kind === 'bee') {
+      ctx.save(); ctx.translate(x, y + bob);
+      ctx.fillStyle = 'rgba(255,255,255,.88)';
+      ctx.beginPath(); ctx.ellipse(-3.3, -2.4, 2.5, 1.3, -0.55, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(3.3, -2.4, 2.5, 1.3, 0.55, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#ffd34d'; ctx.strokeStyle = 'rgba(86,56,8,.9)'; ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let i = 0; i < 6; i += 1) {
+        const a = (Math.PI / 3) * i + Math.PI / 6;
+        const hx = Math.cos(a) * 3.3, hy = Math.sin(a) * 3.3;
+        if (i === 0) ctx.moveTo(hx, hy); else ctx.lineTo(hx, hy);
+      }
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+      ctx.restore();
+    } else if (fr.kind === 'snail') {
+      ctx.fillStyle = '#f29b6b'; ctx.strokeStyle = 'rgba(92,45,20,.9)'; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.arc(x, y, 3.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.strokeStyle = 'rgba(255,247,232,.9)'; ctx.lineWidth = 1.2;
+      ctx.beginPath(); ctx.arc(x, y, 1.6, 0, Math.PI * 1.6); ctx.stroke();
+    } else {
+      ctx.save(); ctx.translate(x, y + bob);
+      ctx.fillStyle = 'rgba(255,255,255,.9)';
+      ctx.beginPath(); ctx.ellipse(-3.3, -1.8, 3.0, 1.25, -0.45, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(3.3, -1.8, 3.0, 1.25, 0.45, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#62cfe8'; ctx.strokeStyle = 'rgba(16,72,90,.9)'; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.ellipse(0, 0.4, 1.5, 3.7, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.restore();
+    }
+  }
   // companion marker
   if (snap.companion) {
     const x = C + snap.companion.x * sc, y = C + snap.companion.z * sc;
     ctx.save(); ctx.translate(x, y); ctx.rotate(Math.PI / 4);
     ctx.fillStyle = '#fff7e2'; ctx.strokeStyle = '#2b4a36'; ctx.lineWidth = 1.6;
     ctx.beginPath(); ctx.rect(-3.6, -3.6, 7.2, 7.2); ctx.fill(); ctx.stroke();
+    ctx.restore();
+  }
+  // remote visitor marker
+  if (snap.remote) {
+    const x = C + snap.remote.x * sc, y = C + snap.remote.z * sc;
+    ctx.save();
+    ctx.beginPath(); ctx.arc(x, y, 6.2, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(47, 91, 68, 0.94)'; ctx.fill();
+    ctx.lineWidth = 2; ctx.strokeStyle = '#ffe08a'; ctx.stroke();
+    ctx.beginPath(); ctx.arc(x, y, 2.3, 0, Math.PI * 2);
+    ctx.fillStyle = '#ffe9ae'; ctx.fill();
     ctx.restore();
   }
 
@@ -1840,9 +3791,32 @@ function drawMinimap() {
 // ===========================================================================
 function bindStaticEvents() {
   $('#enter-btn').addEventListener('click', enterMeadow);
+  if (els.playerForm) {
+    els.playerForm.addEventListener('submit', (e) => { e.preventDefault(); enterMeadow(); });
+  }
+  if (els.playerName) {
+    els.playerName.addEventListener('input', refreshPlayerPreview);
+  }
   $('#start-help-btn').addEventListener('click', () => { sfx.unlock(); openHelp(); });
   $('#aviary-btn').addEventListener('click', () => { if (!started || activeModal || activeBattle) return; openAviary('aviary'); });
   $('#nursery-btn').addEventListener('click', () => { if (!started || activeModal || activeBattle) return; openAviary('nursery'); });
+  $('#dimension-btn').addEventListener('click', () => { if (!started || activeModal || activeBattle) return; openDimensions(); });
+  $$('[data-open-duel]').forEach((b) => b.addEventListener('click', () => {
+    if (!started || activeModal || activeBattle) return;
+    openDuelModal();
+  }));
+  $$('[data-open-trade]').forEach((b) => b.addEventListener('click', () => {
+    if (!started || activeModal || activeBattle) return;
+    openTradeModal();
+  }));
+  $$('[data-open-coop]').forEach((b) => b.addEventListener('click', () => {
+    if (!started || activeModal || activeBattle) return;
+    openCoopModal();
+  }));
+  $('#coop-pill')?.addEventListener('click', () => {
+    if (!started || activeModal || activeBattle) return;
+    openCoopModal();
+  });
   $('#help-btn').addEventListener('click', () => { if (!started || activeModal || activeBattle) return; openHelp(); });
   $('#sound-btn').addEventListener('click', () => {
     sfx.unlock();
@@ -1902,7 +3876,7 @@ function bindStaticEvents() {
       if (activeBattle) return;
       if (activeModal) {
         if (activeModal.type === 'encounter' && activeModal.catching) return;
-        if (['help', 'aviary', 'result', 'encounter', 'caterpillar-result', 'pupa-result', 'emergence'].includes(activeModal.type)) closeModal();
+        if (['help', 'aviary', 'result', 'encounter', 'caterpillar-result', 'pupa-result', 'emergence', 'dimensions', 'duel', 'trade', 'coop'].includes(activeModal.type)) closeModal();
       } else if (popoverId) {
         closePopover();
       }
@@ -1910,6 +3884,7 @@ function bindStaticEvents() {
   });
 
   window.addEventListener('resize', () => { positionPopover(); updateDockOffset(); });
+  window.addEventListener('hashchange', () => { consumeDuelLinkFromLocation(); consumeTradeLinkFromLocation(); });
 
   // Clicking outside the popover / dock closes the popover.
   document.addEventListener('pointerdown', (e) => {
@@ -1925,14 +3900,148 @@ function bindStaticEvents() {
   });
   bus.addEventListener('companion:changed', (e) => {
     world.setCompanion(e.detail.butterfly || null);
+    if (coop?.connected) sendCoopMove();
+  });
+  bus.addEventListener('dimension:unlocked', (e) => {
+    const { unlocked, firstNew } = e.detail || {};
+    dimensionAlert = true;
+    updateHUD();
+    if (activeModal?.type === 'dimensions') renderDimensions();
+    const from = clampDimension(firstNew || unlocked || 2);
+    const to = clampDimension(unlocked || from);
+    const dim = to;
+    const th = dimensionTheme(dim);
+    const [lo] = wildLevelRange('common', dim);
+    const [, hi] = wildLevelRange('legendary', dim);
+    setTimeout(() => {
+      sfx.levelUp();
+      if (activeModal?.type !== 'dimensions') {
+        const message = to > from
+          ? `Dimensions ${from}–${to} unlocked! Wild critters are Lv. ${lo}–${hi} in Dimension ${to}. Open the Dimension button to travel.`
+          : `Dimension ${dim} unlocked — ${th.name}! Wild critters are Lv. ${lo}–${hi}. Open the Dimension button to travel.`;
+        showToast(message, 'gold', th.icon);
+      }
+    }, 420);
+  });
+}
+
+function refreshPlayerPreview() {
+  const raw = els.playerName ? els.playerName.value : '';
+  playerPreview = lookupPlayer(raw);
+  starterNeeded = playerPreview.needsStarter;
+  updatePlayerStatus();
+  renderStarterPicker();
+}
+
+function updatePlayerStatus(message = '') {
+  const status = els.playerStatus;
+  if (!status) return;
+  status.classList.remove('is-returning', 'is-new', 'is-error');
+  const name = playerPreview.name;
+  if (message) {
+    status.textContent = message;
+    status.classList.add('is-error');
+    return;
+  }
+  if (!name) {
+    status.textContent = 'Type your keeper name. Returning keepers get their saved meadow back; new names start fresh.';
+    return;
+  }
+  if (playerPreview.exists && playerPreview.migrated) {
+    status.textContent = `Welcome back! Your old meadow will be saved under “${name}”.`;
+    status.classList.add('is-returning');
+  } else if (playerPreview.exists) {
+    status.textContent = playerPreview.needsStarter
+      ? `Welcome back, ${name}! Pick a starter butterfly to begin.`
+      : `Welcome back, ${name} — we recognised your name and found your save.`;
+    status.classList.add('is-returning');
+  } else {
+    status.textContent = `New keeper “${name}” — no save found, so you’ll start a fresh meadow.`;
+    status.classList.add('is-new');
+  }
+}
+
+function renderStarterPicker(force = false) {
+  const wrap = els.starterPicker;
+  if (!wrap) return;
+  const show = starterNeeded;
+  const rendered = show ? '1' : '0';
+  if (!force && wrap.dataset.rendered === rendered) { wrap.hidden = !show; return; }
+  wrap.dataset.rendered = rendered;
+  wrap.hidden = !show;
+  if (!show) { wrap.innerHTML = ''; return; }
+  if (!STARTER_SPECIES.some((sp) => sp.id === selectedStarterId)) selectedStarterId = STARTER_SPECIES[0]?.id || null;
+  wrap.innerHTML = `
+    <div class="starter-head">
+      <div class="starter-eyebrow">Choose your starter</div>
+      <p>Pick one rare butterfly to join your dock at <b>Lv. ${STARTER_LEVEL}</b> — ready to feed, set out and duel right away.</p>
+    </div>
+    <div class="starter-grid" role="radiogroup" aria-label="Choose a starter butterfly">
+      ${STARTER_SPECIES.map((sp) => {
+        const active = sp.id === selectedStarterId;
+        const stats = getStats({ speciesId: sp.id, level: STARTER_LEVEL, variance: 1.03 });
+        return `<button class="starter-card rarity-${sp.rarity}${active ? ' selected' : ''}" type="button" role="radio" aria-checked="${active}" data-starter="${sp.id}">
+          <span class="starter-check" aria-hidden="true">${active ? '✓' : ''}</span>
+          <canvas class="starter-portrait" width="128" height="84" data-starter-portrait="${sp.id}"></canvas>
+          <span class="starter-name">${sp.name}</span>
+          <span class="starter-meta">${sp.art.icon} Rare · Lv. ${STARTER_LEVEL}</span>
+          <span class="starter-stats">${sp.signature.name} · ${stats.hp} HP</span>
+        </button>`;
+      }).join('')}
+    </div>`;
+  $$('[data-starter-portrait]', wrap).forEach((c, i) => {
+    const sp = SPECIES_BY_ID[c.dataset.starterPortrait];
+    if (!sp) return;
+    renderPortrait(c, { speciesId: sp.id, seed: 1000 + i }, {
+      fill: 0.92, offsetY: -2, sparkles: RARITIES[sp.rarity].sparkle * 4, time: 1.0 + i * 0.4,
+    });
+  });
+  $$('.starter-card', wrap).forEach((btn) => {
+    btn.addEventListener('click', () => {
+      selectedStarterId = btn.dataset.starter;
+      sfx.unlock();
+      sfx.click();
+      renderStarterPicker(true);
+    });
   });
 }
 
 function enterMeadow() {
   if (started) return;
   sfx.unlock();
+  const name = cleanPlayerName(els.playerName ? els.playerName.value : '');
+  if (!name) {
+    sfx.click();
+    updatePlayerStatus('Please enter a keeper name before entering the meadow.');
+    if (els.playerForm) {
+      els.playerForm.classList.remove('shake');
+      void els.playerForm.offsetWidth;
+      els.playerForm.classList.add('shake');
+    }
+    els.playerName?.focus();
+    return;
+  }
+  const selection = selectPlayer(name);
+  if (!selection.ok) {
+    updatePlayerStatus('That name cannot be used — try a different keeper name.');
+    return;
+  }
   sfx.click();
+  sfx.setEnabled(state.sound);
+  updateSoundUI();
+  world.setGraphicsMode(state.graphicsMode || 'auto');
+  refreshGraphicsUI();
+  let newStarter = null;
+  if (canChooseStarter()) {
+    const chosen = STARTER_SPECIES.find((sp) => sp.id === selectedStarterId) || STARTER_SPECIES[0];
+    if (chosen) {
+      const res = grantStarterButterfly(chosen.id);
+      if (res.ok) newStarter = res.butterfly;
+    }
+  }
   started = true;
+  applyDimensionTheme();
+  resetWildPopulation();
   els.startScreen.classList.add('leaving');
   setTimeout(() => { els.startScreen.style.display = 'none'; }, 850);
   [els.hud, els.minimap, els.dock, els.hints].forEach((el) => el.classList.remove('is-hidden'));
@@ -1942,9 +4051,76 @@ function enterMeadow() {
   updateHUD();
   renderDock();
   updateDockOffset();
+  // A pre-dimensions save (or one loaded with unlocked dimensions) gets a
+  // nudge toward the next available dimension once per session.
+  if (state.unlockedDimension > state.dimension) {
+    const highest = highestOwnedLevel();
+    const nextDim = Math.min(state.dimension + 1, state.unlockedDimension);
+    const unlockLv = unlockLevelForDimension(nextDim);
+    if (highest >= unlockLv) {
+      const th = dimensionTheme(nextDim);
+      const promptKey = `ff-dim-${nextDim}-prompted:${cleanPlayerName(playerName).toLowerCase()}`;
+      let alreadyPrompted = false;
+      try { alreadyPrompted = sessionStorage.getItem(promptKey) === '1'; } catch (err) { /* ignore */ }
+      if (!alreadyPrompted) {
+        try { sessionStorage.setItem(promptKey, '1'); } catch (err) { /* ignore */ }
+      }
+      dimensionAlert = true;
+      updateHUD();
+      setTimeout(() => {
+        if (!started || activeBattle) return;
+        sfx.levelUp();
+        showToast(`Dimension ${nextDim} — ${th.name} is unlocked! Your highest critter is Lv. ${highest}. Open the Dimension button to travel.`, 'gold', th.icon);
+      }, 1400);
+      if (!alreadyPrompted) {
+        setTimeout(() => {
+          if (!started || activeModal || activeBattle) return;
+          openDimensions();
+          dimensionAlert = true;
+          updateHUD();
+        }, 1900);
+      }
+    }
+  }
+  if (pendingDuelChallenge) {
+    const incoming = pendingDuelChallenge;
+    pendingDuelChallenge = null;
+    setTimeout(() => {
+      if (!started || activeModal || activeBattle) return;
+      clearDuelLinkFromAddress();
+      showToast(`Friend Duel challenge from ${incoming.name || 'A friend'}!`, 'gold', '⚔️');
+      openDuelModal('challenge', incoming);
+    }, 1300);
+  } else if (pendingDuelError) {
+    pendingDuelError = false;
+    setTimeout(() => {
+      if (started) showToast('That Friend Duel link was incomplete or damaged.', 'warn', '⚔️');
+    }, 1500);
+  }
+  if (pendingTradeLink) {
+    const incoming = pendingTradeLink;
+    pendingTradeLink = null;
+    setTimeout(() => {
+      if (!started || activeModal || activeBattle) return;
+      clearTradeLinkFromAddress();
+      showToast(`Friend Trade ${incoming.kind === 'return' ? 'completion' : 'offer'} from ${incoming.name || 'a friend'}!`, 'gold', '🔁');
+      openTradeModal('incoming', incoming);
+    }, 1300);
+  } else if (pendingTradeError) {
+    pendingTradeError = false;
+    setTimeout(() => {
+      if (started) showToast('That Friend Trade link was incomplete or damaged.', 'warn', '🔁');
+    }, 1500);
+  }
   setTimeout(() => {
-    if (state.collection.length > 0 || state.nursery.length > 0) showToast('Welcome back! Your critters are glad to see you.', 'good', '🌸');
-    else showToast('Glide to a wild critter and press E to get a closer look — or find a caterpillar!', 'good', '🦋');
+    if (newStarter) {
+      const sp = SPECIES_BY_ID[newStarter.speciesId];
+      showToast(`${sp.name} fluttered into your dock! Rare · Lv. ${newStarter.level} — tap it to feed or set it out.`, 'gold', sp.art.icon);
+    } else if (selection.migrated) {
+      showToast(`Welcome back, ${name}! Your old meadow is now saved under your name.`, 'good', '🌸');
+    } else if (selection.exists && (state.collection.length > 0 || state.nursery.length > 0)) {
+      showToast(`Welcome back, ${name}! Your critters are glad to see you.`, 'good', '🌸');
+    } else showToast('Glide to a wild critter and press E to get a closer look — or find a caterpillar!', 'good', '🦋');
   }, 800);
   setTimeout(() => {
     if (!state.collection.length && !state.nursery.length && !activeModal && !activeBattle) {

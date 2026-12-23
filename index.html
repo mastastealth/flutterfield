@@ -31,11 +31,15 @@
         </div>
       </div>
       <div class="hud-right">
+        <button class="res-pill res-btn dimension-pill" id="dimension-btn" type="button" title="Dimensions — reach Lv. 20 to unlock the next one">
+          <span class="res-icon dimension" id="dimension-icon" aria-hidden="true">🌼</span>
+          <div><span class="res-label">Dimension</span><strong id="dimension-label">1</strong></div>
+        </button>
         <div class="res-pill" id="nectar-pill" title="Nectar — earned in encounters and duels, spent feeding butterflies">
           <span class="res-icon nectar" aria-hidden="true">
             <svg viewBox="0 0 24 24" width="20" height="20" fill="none"><path d="M12 2.8c3.4 4.2 6.2 7.3 6.2 10.9a6.2 6.2 0 1 1-12.4 0C5.8 10.1 8.6 7 12 2.8z" fill="currentColor"/><path d="M9.4 14.6a2.8 2.8 0 0 0 2.2 2.8" stroke="#fff7e2" stroke-width="1.5" stroke-linecap="round" opacity=".8"/></svg>
           </span>
-          <div><span class="res-label">Nectar</span><strong id="nectar-count">30</strong></div>
+          <div><span class="res-label">Nectar</span><strong><span id="nectar-count">30</span><span class="golden-nectar-mini" title="Golden Nectar — honeybees gift it; feed it to a critter for bonus XP">✨<span id="golden-nectar-count">1</span></span></strong></div>
         </div>
         <button class="res-pill res-btn" id="nursery-btn" type="button" title="Open the caterpillar nursery">
           <span class="res-icon nursery" aria-hidden="true">
@@ -49,6 +53,9 @@
           </span>
           <div><span class="res-label">Aviary</span><strong><span id="caught-count">0</span><small id="collection-cap"> / 100</small></strong></div>
         </button>
+        <button class="icon-btn icon-btn-emoji" id="trade-btn" type="button" data-open-trade aria-label="Friend Trade" title="Friend Trade — swap critters with friends">🔁</button>
+        <button class="icon-btn icon-btn-emoji" id="coop-btn" type="button" data-open-coop aria-label="Meadow Visits" title="Meadow Visits — join a friend's live meadow">🌍</button>
+        <button class="icon-btn icon-btn-emoji" id="duel-btn" type="button" data-open-duel aria-label="Friend Duel" title="Friend Duels — CPU challenge links or live battles">⚔️</button>
         <button class="icon-btn" id="sound-btn" type="button" aria-label="Toggle sound" title="Toggle sound">
           <svg id="sound-on-icon" viewBox="0 0 24 24" width="20" height="20" fill="none"><path d="M4 9.5v5h3.4l4.4 3.8V5.7L7.4 9.5H4z" fill="currentColor"/><path d="M15.4 8.6a5 5 0 0 1 0 6.8M18 6a8.6 8.6 0 0 1 0 12" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
           <svg id="sound-off-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" hidden><path d="M4 9.5v5h3.4l4.4 3.8V5.7L7.4 9.5H4z" fill="currentColor"/><path d="M16 9.5l5 5m0-5l-5 5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
@@ -67,6 +74,9 @@
         <span><i class="lg lg-epic"></i>Epic</span>
         <span><i class="lg lg-legendary"></i>Legendary</span>
         <span><i class="lg lg-cat"></i>Caterpillar</span>
+        <span><i class="lg lg-bee"></i>Bee</span>
+        <span><i class="lg lg-snail"></i>Snail</span>
+        <span><i class="lg lg-dragonfly"></i>Dragonfly</span>
       </div>
     </aside>
 
@@ -86,12 +96,18 @@
       <div class="dock-head">
         <div class="dock-title-wrap"><span class="dock-title">Your Dock</span><span class="dock-count" id="dock-count">0 / 5</span></div>
         <span class="dock-sub" id="dock-sub">Catch a butterfly to fill your dock of five.</span>
+        <div class="dock-quick-actions">
+          <button class="dock-duel-btn" type="button" data-open-duel aria-label="Open Friend Duels" title="Friend Duels — CPU challenge links or live battles">⚔️ Friend Duel</button>
+          <button class="dock-trade-btn" type="button" data-open-trade aria-label="Open Friend Trades" title="Friend Trades — swap critters with friends">🔁 Trade</button>
+          <button class="dock-coop-btn" type="button" data-open-coop aria-label="Open Meadow Visits" title="Meadow Visits — join a friend's live meadow">🌍 Visit</button>
+        </div>
       </div>
       <div class="dock-slots" id="dock-slots"></div>
     </section>
 
     <div id="bf-popover" class="bf-popover" hidden></div>
     <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
+    <button class="coop-pill" id="coop-pill" type="button" hidden title="Meadow Visit — click to manage"><span class="coop-pill-dot" aria-hidden="true"></span><span id="coop-pill-text">Meadow Visit</span></button>
     <div id="modal-root"></div>
     <div id="battle-root"></div>
 
@@ -108,13 +124,21 @@
           </div>
           <div class="start-feature">
             <span class="feature-ico">🐛</span>
-            <div><strong>Raise caterpillars &amp; feed your dock</strong><small>Pick up caterpillars near flower drifts, feed them leaves to form a chrysalis or cocoon, then watch them emerge as adults. Treat your dock of five to nectar too.</small></div>
+            <div><strong>Raise caterpillars &amp; feed your dock</strong><small>Pick up caterpillars near flower drifts, feed them leaves to form a chrysalis or cocoon, then watch them emerge as adults. Treat your dock of five to nectar and honeybee-gifted golden nectar for bonus XP too.</small></div>
           </div>
           <div class="start-feature">
             <span class="feature-ico">⚔️</span>
-            <div><strong>Catch, release, set out &amp; duel</strong><small>Fill your 100-critter collection, release extras to make room, send a favourite out as a companion, or challenge a wild critter to a funny side-by-side showdown.</small></div>
+            <div><strong>Catch, release, set out &amp; duel</strong><small>Fill your 100-critter collection, release extras to make room, send a favourite out as a companion, challenge a wild critter to a funny side-by-side showdown, and unlock endless higher-level dimensions.</small></div>
           </div>
         </div>
+        <form id="player-form" class="player-panel" autocomplete="off" novalidate>
+          <label class="player-label" for="player-name">Keeper name</label>
+          <div class="player-row">
+            <input id="player-name" class="player-input" name="player-name" type="text" maxlength="24" placeholder="Type your name…" autocomplete="off" autocapitalize="words" spellcheck="false" aria-describedby="player-status">
+          </div>
+          <p id="player-status" class="player-status" role="status" aria-live="polite"></p>
+        </form>
+        <section id="starter-picker" class="starter-picker" aria-label="Choose your starter butterfly" hidden></section>
         <div class="start-cta">
           <button class="btn-start" id="enter-btn" type="button"><span>Enter the Meadow</span><i aria-hidden="true">→</i></button>
           <button class="btn-start-help" id="start-help-btn" type="button">How to play</button>

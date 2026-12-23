@@ -8,8 +8,9 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
-  SPECIES_BY_ID, RARITIES, calcStats, clamp, rand, randInt, mulberry32,
+  SPECIES_BY_ID, RARITIES, calcStats, clamp, rand, randInt, mulberry32, wildLevelRange,
 } from './data.js';
+import { clampDimension } from './dimensions.js';
 import { getWingCanvas } from './art.js';
 import { getBlenderGeometry, getTaggedGeometry } from './models.js';
 
@@ -559,6 +560,253 @@ class CompanionAgent {
 }
 
 // ---------------------------------------------------------------------------
+// Remote visitor — a friend's keeper + companion while visiting the meadow
+// ---------------------------------------------------------------------------
+class RemoteFriendAgent {
+  constructor(world) {
+    this.world = world;
+    this.name = '';
+    this.phase = rand(0, Math.PI * 2);
+    this.target = { x: 0, z: 0, yaw: 0 };
+    this.x = 0; this.z = 0; this.yaw = 0;
+    this.placed = false;
+    this.compRig = null;
+    this.compKey = '';
+    this.compOwnMats = [];
+    this.ownMats = [];
+    this.group = new THREE.Group();
+    this.group.rotation.order = 'YXZ';
+
+    const mat = (params) => {
+      const m = new THREE.MeshStandardMaterial(params);
+      this.ownMats.push(m);
+      return m;
+    };
+    const cloak = new THREE.Mesh(
+      new THREE.ConeGeometry(0.46, 1.18, 14),
+      mat({ color: '#2e5b44', emissive: '#173a2a', emissiveIntensity: 0.32, roughness: 0.72 }),
+    );
+    cloak.position.y = 0.68;
+    cloak.castShadow = true;
+    this.group.add(cloak);
+
+    const trim = new THREE.Mesh(
+      new THREE.TorusGeometry(0.39, 0.035, 6, 24),
+      mat({ color: '#f4c35a', emissive: '#b97916', emissiveIntensity: 0.3, roughness: 0.38, metalness: 0.35 }),
+    );
+    trim.rotation.x = Math.PI / 2;
+    trim.position.y = 0.12;
+    this.group.add(trim);
+
+    const head = new THREE.Mesh(
+      new THREE.SphereGeometry(0.23, 16, 12),
+      mat({ color: '#ffe1bc', emissive: '#e6b27a', emissiveIntensity: 0.12, roughness: 0.68 }),
+    );
+    head.position.y = 1.41;
+    head.castShadow = true;
+    this.group.add(head);
+
+    const eyeMat = mat({ color: '#26332a', emissive: '#101810', emissiveIntensity: 0.08, roughness: 0.35 });
+    for (const sx of [-0.075, 0.075]) {
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.034, 8, 6), eyeMat);
+      eye.position.set(sx, 1.44, 0.21);
+      this.group.add(eye);
+    }
+
+    const brim = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.42, 0.42, 0.06, 18),
+      mat({ color: '#f4c35a', emissive: '#c88a22', emissiveIntensity: 0.22, roughness: 0.58 }),
+    );
+    brim.position.y = 1.61;
+    this.group.add(brim);
+    const crown = new THREE.Mesh(
+      new THREE.ConeGeometry(0.27, 0.34, 12),
+      mat({ color: '#f4c35a', emissive: '#c88a22', emissiveIntensity: 0.22, roughness: 0.58 }),
+    );
+    crown.position.y = 1.79;
+    crown.castShadow = true;
+    this.group.add(crown);
+
+    const lanternMat = mat({ color: '#fff0b8', emissive: '#ffc94f', emissiveIntensity: 1.35, roughness: 0.3 });
+    const lantern = new THREE.Mesh(new THREE.SphereGeometry(0.095, 12, 8), lanternMat);
+    lantern.position.set(0.46, 0.96, 0.12);
+    this.group.add(lantern);
+    this.lanternMat = lanternMat;
+    this.lanternLight = new THREE.PointLight('#ffd37a', 1.35, 6, 2);
+    this.lanternLight.position.set(0.46, 1.02, 0.16);
+    this.group.add(this.lanternLight);
+
+    const haloMat = new THREE.MeshBasicMaterial({
+      color: '#ffe39a', transparent: true, opacity: 0.62, side: THREE.DoubleSide,
+      depthWrite: false, blending: THREE.AdditiveBlending,
+    });
+    this.ownMats.push(haloMat);
+    this.halo = new THREE.Mesh(new THREE.RingGeometry(0.66, 0.86, 36), haloMat);
+    this.halo.rotation.x = -Math.PI / 2;
+    this.halo.position.y = 0.055;
+    this.group.add(this.halo);
+
+    this.nameCanvas = document.createElement('canvas');
+    this.nameCanvas.width = 512;
+    this.nameCanvas.height = 128;
+    this.nameTex = new THREE.CanvasTexture(this.nameCanvas);
+    this.nameTex.colorSpace = THREE.SRGBColorSpace;
+    this.nameMat = new THREE.SpriteMaterial({
+      map: this.nameTex, transparent: true, depthWrite: false, depthTest: false, fog: false,
+    });
+    this.nameSprite = new THREE.Sprite(this.nameMat);
+    this.nameSprite.scale.set(3.3, 0.83, 1);
+    this.nameSprite.position.set(0, 2.34, 0);
+    this.nameSprite.renderOrder = 12;
+    this.group.add(this.nameSprite);
+
+    world.scene.add(this.group);
+    this._drawName('A friend');
+  }
+
+  _drawName(name) {
+    const ctx = this.nameCanvas.getContext('2d');
+    const w = this.nameCanvas.width, h = this.nameCanvas.height;
+    ctx.clearRect(0, 0, w, h);
+    ctx.font = '700 46px "Outfit Variable", Outfit, "Trebuchet MS", sans-serif';
+    const maxText = 410;
+    const measured = ctx.measureText(name).width;
+    if (measured > maxText) ctx.font = `700 ${Math.max(26, Math.floor(46 * maxText / measured))}px "Outfit Variable", Outfit, "Trebuchet MS", sans-serif`;
+    const tw = Math.min(maxText, ctx.measureText(name).width);
+    const pw = Math.min(486, tw + 88), ph = 90;
+    const x = (w - pw) / 2, y = (h - ph) / 2;
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(x, y, pw, ph, 45);
+    else ctx.rect(x, y, pw, ph);
+    ctx.fillStyle = 'rgba(29, 50, 37, 0.9)';
+    ctx.fill();
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = 'rgba(255, 236, 188, 0.9)';
+    ctx.stroke();
+    ctx.fillStyle = '#fff7e6';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(name, w / 2, h / 2 + 2);
+    this.nameTex.needsUpdate = true;
+  }
+
+  _disposeCompanion() {
+    if (this.compRig) {
+      this.world.scene.remove(this.compRig.group);
+      this.compRig.sparkles?.geometry.dispose();
+      this.compRig.sparkles?.material.dispose();
+      for (const m of this.compOwnMats) m.dispose?.();
+      this.compRig = null;
+      this.compOwnMats = [];
+    }
+  }
+
+  _setCompanion(comp) {
+    this._disposeCompanion();
+    if (!comp) return;
+    const sp = SPECIES_BY_ID[comp.speciesId];
+    if (!sp) return;
+    const special = sp.kind === 'snail' || sp.kind === 'dragonfly' || sp.kind === 'bee';
+    if (special) {
+      const rig = createSpecialRig(sp.id, {
+        maxAniso: this.world.maxAniso,
+        scale: sp.kind === 'snail' ? 1.5 : sp.kind === 'bee' ? 1.75 : 1.6,
+        variant: Math.abs(Math.round(comp.seed)) % 2,
+      });
+      this.compRig = rig;
+      this.compOwnMats = rig.mats || [];
+    } else {
+      this.compRig = createButterflyRig(sp.id, comp.seed, { maxAniso: this.world.maxAniso, extraScale: 1.04 });
+      this.compOwnMats = [];
+    }
+    this.compKind = sp.kind;
+    this.compSpecial = special;
+    this.compPhase = rand(0, Math.PI * 2);
+    this.compRig.group.position.set(this.x + 1.5, groundY(this.x + 1.5, this.z) + (special ? 0.05 : 2.0), this.z + 0.8);
+    this.world.scene.add(this.compRig.group);
+  }
+
+  setInfo(info) {
+    const x = clamp(Number(info.x) || 0, -BOUNDS_RADIUS, BOUNDS_RADIUS);
+    const z = clamp(Number(info.z) || 0, -BOUNDS_RADIUS, BOUNDS_RADIUS);
+    const yaw = Number.isFinite(Number(info.yaw)) ? Number(info.yaw) : 0;
+    this.target.x = x; this.target.z = z; this.target.yaw = yaw;
+    if (!this.placed) {
+      this.placed = true;
+      this.x = x; this.z = z; this.yaw = yaw;
+    }
+    const name = String(info.name || 'A friend').slice(0, 24);
+    if (name !== this.name) {
+      this.name = name;
+      this._drawName(name);
+    }
+    const raw = info.companion;
+    const comp = raw && SPECIES_BY_ID[raw.speciesId]
+      ? { speciesId: raw.speciesId, seed: Math.max(1, Math.round(Number(raw.seed) || 1)) }
+      : null;
+    const key = comp ? `${comp.speciesId}:${comp.seed}` : '';
+    if (key !== this.compKey) {
+      this.compKey = key;
+      this._setCompanion(comp);
+    }
+  }
+
+  update(dt, time) {
+    this.x = damp(this.x, this.target.x, 7, dt);
+    this.z = damp(this.z, this.target.z, 7, dt);
+    const dxT = this.target.x - this.x, dzT = this.target.z - this.z;
+    const yawTarget = Math.hypot(dxT, dzT) > 0.05 ? Math.atan2(dxT, dzT) : this.target.yaw;
+    this.yaw = dampAngle(this.yaw, yawTarget, 7, dt);
+    const gy = terrainHeight(this.x, this.z);
+    this.group.position.set(this.x, gy + 0.02 + Math.sin(time * 1.7 + this.phase) * 0.025, this.z);
+    this.group.rotation.y = this.yaw;
+    this.group.rotation.z = Math.sin(time * 1.25 + this.phase) * 0.016;
+    this.halo.scale.setScalar(1 + Math.sin(time * 2.1 + this.phase) * 0.06);
+    this.halo.rotation.z = time * 0.35;
+    this.lanternMat.emissiveIntensity = 1.25 + Math.sin(time * 3.1 + this.phase) * 0.25;
+    this.lanternLight.intensity = 1.25 + Math.sin(time * 3.1 + this.phase) * 0.25;
+
+    if (!this.compRig) return;
+    const cg = this.compRig.group;
+    const ca = time * 0.36 + this.compPhase;
+    const tx = this.x + Math.cos(ca) * 1.55;
+    const tz = this.z + Math.sin(ca) * 1.25;
+    const kind = this.compKind;
+    let ty;
+    if (kind === 'snail') ty = groundY(tx, tz) + 0.05;
+    else if (kind === 'bee') ty = Math.max(terrainHeight(tx, tz), WATER_Y) + 1.12 + Math.sin(time * 2.5 + this.compPhase) * 0.14;
+    else if (kind === 'dragonfly') ty = Math.max(WATER_Y + 1.0, terrainHeight(tx, tz) + 1.25) + Math.sin(time * 2.1 + this.compPhase) * 0.2;
+    else ty = groundY(tx, tz) + 1.98 + Math.sin(time * 1.9 + this.compPhase) * 0.22;
+    const oldX = cg.position.x, oldZ = cg.position.z;
+    cg.position.x = damp(oldX, tx, 4.2, dt);
+    cg.position.z = damp(oldZ, tz, 4.2, dt);
+    cg.position.y = damp(cg.position.y, ty, 4.2, dt);
+    const vx = cg.position.x - oldX, vz = cg.position.z - oldZ;
+    if (Math.hypot(vx, vz) > 0.001) cg.rotation.y = dampAngle(cg.rotation.y, Math.atan2(vx, vz), 6, dt);
+    if (kind === 'snail') {
+      cg.rotation.z = Math.sin(time * 2.1 + this.compPhase) * 0.03;
+    } else if (kind !== 'snail' && this.compRig.rightPivot) {
+      const glide = Math.sin(time * 0.55 + this.compPhase) > 0.82;
+      const flap = kind === 'bee'
+        ? 0.22 + Math.sin(time * 56 + this.compPhase) * 0.68
+        : kind === 'dragonfly'
+          ? 0.12 + Math.sin(time * 24 + this.compPhase) * 0.34
+          : (glide ? 0.46 : 0.26 + Math.sin(time * 6.6 + this.compPhase) * 0.8);
+      setRigFlap(this.compRig, flap);
+    }
+    if (this.world.doSparkles) updateRigSparkles(this.compRig, time, dt * (this.world.quality?.sparkleEvery || 1));
+  }
+
+  dispose() {
+    this._disposeCompanion();
+    this.world.scene.remove(this.group);
+    this.nameTex?.dispose();
+    this.nameMat?.dispose();
+    for (const m of this.ownMats) m.dispose?.();
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Wild caterpillars — tiny crawlers you can pick up and raise in the nursery
 // ---------------------------------------------------------------------------
 const _catGeoCache = new Map();
@@ -1089,8 +1337,9 @@ class FriendAgent {
     this.radius = kind === 'dragonfly' ? FRIEND_RADIUS + 0.7 : kind === 'snail' ? FRIEND_RADIUS - 0.3 : FRIEND_RADIUS;
     this.cooldown = kind === 'dragonfly' ? 30000 : kind === 'bee' ? 35000 : 40000;
     if (this.special && this.species) {
-      const r = RARITIES[this.species.rarity];
-      this.level = randInt(r.levels[0], r.levels[1]);
+      const dimension = clampDimension(world.dimension || 1);
+      const [lo, hi] = wildLevelRange(this.species.rarity, dimension);
+      this.level = randInt(lo, hi);
       this.variance = Number(rand(0.97, 1.03).toFixed(3));
       this.seed = randInt(1, 9999999);
       this.calmed = false;
@@ -1098,7 +1347,7 @@ class FriendAgent {
       this.wild = {
         id, speciesId, rarity: this.species.rarity, level: this.level,
         variance: this.variance, seed: this.seed, stats, hp: stats.hp,
-        calmed: false, initial: true, tierIndex: 0,
+        calmed: false, baited: false, initial: true, tierIndex: 0, dimension,
       };
       this.radius += 0.25;
     }
@@ -1378,6 +1627,7 @@ export class MeadowWorld {
     this.friends = new Map();
     this.nooks = [];
     this.companion = null;
+    this.remoteFriend = null;
     this.hovered = null;
     this.nearest = null;
     this.nearestKind = null;
@@ -1387,6 +1637,7 @@ export class MeadowWorld {
     this.paused = false;
     this.frameCount = 0;
     this.doSparkles = true;
+    this.dimension = 1;
 
     // Adaptive graphics
     this.graphicsMode = opts.graphicsMode && (opts.graphicsMode === 'auto' || QUALITY_TIERS[opts.graphicsMode]) ? opts.graphicsMode : 'auto';
@@ -1470,6 +1721,7 @@ export class MeadowWorld {
     const fill = new THREE.DirectionalLight(new THREE.Color('#ffd9b0'), 0.35);
     fill.position.set(20, 14, 20);
     this.scene.add(fill);
+    this.fill = fill;
   }
 
   _buildSky() {
@@ -1481,6 +1733,8 @@ export class MeadowWorld {
         midColor: { value: new THREE.Color('#72b9ec') },
         horizonColor: { value: new THREE.Color('#ffc890') },
         sunColor: { value: new THREE.Color('#fff0cd') },
+        cloudShade: { value: new THREE.Color('#ffc7ad') },
+        cloudLight: { value: new THREE.Color('#fff7ed') },
         sunDir: { value: new THREE.Vector3(-0.43, 0.115, -0.9).normalize() },
       },
       vertexShader: /* glsl */`
@@ -1492,6 +1746,7 @@ export class MeadowWorld {
         }`,
       fragmentShader: /* glsl */`
         uniform vec3 topColor; uniform vec3 midColor; uniform vec3 horizonColor; uniform vec3 sunColor; uniform vec3 sunDir;
+        uniform vec3 cloudShade; uniform vec3 cloudLight;
         varying vec3 vSkyDir;
         float puff(vec2 p, vec2 c, vec2 r) {
           vec2 d = (p - c) / r;
@@ -1522,7 +1777,7 @@ export class MeadowWorld {
           float c5 = puff(p, vec2(1.45, 0.136), vec2(0.26, 0.028)) + 0.9 * puff(p, vec2(1.38, 0.16), vec2(0.12, 0.04)) + 0.85 * puff(p, vec2(1.53, 0.166), vec2(0.13, 0.04)) + 0.6 * puff(p, vec2(1.46, 0.124), vec2(0.3, 0.022));
           float cover = clamp((c1 + c2 + c3 + c4 + c5) * 0.85, 0.0, 1.0);
           cover = smoothstep(0.18, 0.82, cover + 0.18);
-          vec3 cloudCol = mix(vec3(1.0, 0.78, 0.68), vec3(1.0, 0.97, 0.93), smoothstep(0.11, 0.185, el));
+          vec3 cloudCol = mix(cloudShade, cloudLight, smoothstep(0.11, 0.185, el));
           col = mix(col, cloudCol, cover * 0.72);
           gl_FragColor = vec4(col, 1.0);
         }`,
@@ -1531,6 +1786,7 @@ export class MeadowWorld {
     this.sky.renderOrder = -100;
     this.sky.frustumCulled = false;
     this.scene.add(this.sky);
+    this.skyMat = skyMat;
 
     // Soft sun halo sprite
     const sc = document.createElement('canvas'); sc.width = 256; sc.height = 256;
@@ -1544,6 +1800,7 @@ export class MeadowWorld {
     sunSprite.position.set(-150, 30, -318);
     sunSprite.scale.set(115, 115, 1);
     this.scene.add(sunSprite);
+    this.sunSprite = sunSprite;
 
     // Clouds
     const cloudCanvas = document.createElement('canvas'); cloudCanvas.width = 512; cloudCanvas.height = 256;
@@ -1616,18 +1873,19 @@ export class MeadowWorld {
     terrain.receiveShadow = true;
     this.scene.add(terrain);
     this.terrain = terrain;
+    this.terrainMat = mat;
   }
 
   _buildPond() {
     const geo = new THREE.CircleGeometry(1, 72);
     const mat = new THREE.ShaderMaterial({
       transparent: true, depthWrite: false, side: THREE.DoubleSide,
-      uniforms: { uTime: { value: 0 } },
+      uniforms: { uTime: { value: 0 }, uTint: { value: new THREE.Color('#ffffff') } },
       vertexShader: /* glsl */`
         varying vec2 vUv; varying vec3 vWorld;
         void main(){ vUv = uv; vec4 wp = modelMatrix * vec4(position,1.0); vWorld = wp.xyz; gl_Position = projectionMatrix * viewMatrix * wp; }`,
       fragmentShader: /* glsl */`
-        uniform float uTime; varying vec2 vUv; varying vec3 vWorld;
+        uniform float uTime; uniform vec3 uTint; varying vec2 vUv; varying vec3 vWorld;
         void main(){
           vec2 p = vUv * 2.0 - 1.0;
           float r = length(p);
@@ -1642,7 +1900,7 @@ export class MeadowWorld {
           col = mix(col, warm, smoothstep(-0.1, -0.95, p.x) * 0.6 * (0.5 + 0.5 * sin(p.y * 7.0 + uTime * 0.3)));
           col += ripple * vec3(0.5, 0.62, 0.62) * 0.34;
           float alpha = smoothstep(1.0, 0.86, r) * 0.94;
-          gl_FragColor = vec4(col, alpha);
+          gl_FragColor = vec4(col * uTint, alpha);
         }`,
     });
     const water = new THREE.Mesh(geo, mat);
@@ -1652,6 +1910,7 @@ export class MeadowWorld {
     water.renderOrder = 2;
     this.scene.add(water);
     this.water = water;
+    this.waterMat = mat;
 
     // lily pads + lotus blossoms — each set merged into one mesh
     const rnd = mulberry32(5512);
@@ -1664,9 +1923,11 @@ export class MeadowWorld {
       return colorize(g, i % 2 ? '#4d8a4d' : '#5c9a54');
     });
     padProto.dispose();
-    const padMesh = new THREE.Mesh(mergeGeometries(padParts, false), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8, side: THREE.DoubleSide }));
+    const padMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8, side: THREE.DoubleSide });
+    const padMesh = new THREE.Mesh(mergeGeometries(padParts, false), padMat);
     padParts.forEach((p) => p.dispose());
     this.scene.add(padMesh);
+    this.padMat = padMat;
 
     const lotusProto = (() => {
       const parts = [];
@@ -1682,9 +1943,11 @@ export class MeadowWorld {
       return g;
     });
     lotusProto.dispose();
-    const lotusMesh = new THREE.Mesh(mergeGeometries(lotusParts, false), new THREE.MeshLambertMaterial({ vertexColors: true }));
+    const lotusMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+    const lotusMesh = new THREE.Mesh(mergeGeometries(lotusParts, false), lotusMat);
     lotusParts.forEach((p) => p.dispose());
     this.scene.add(lotusMesh);
+    this.lotusMat = lotusMat;
 
     // Shore stones — merged into a single flat-shaded mesh
     const stoneProtos = [new THREE.DodecahedronGeometry(1, 0), new THREE.IcosahedronGeometry(1, 0), new THREE.DodecahedronGeometry(1, 0)];
@@ -1701,11 +1964,13 @@ export class MeadowWorld {
       stoneParts.push(colorize(g, i % 2 ? '#b8ad9c' : '#9d968c'));
     }
     stoneProtos.forEach((p) => p.dispose());
-    const stoneMesh = new THREE.Mesh(mergeGeometries(stoneParts, false), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.96, flatShading: true }));
+    const stoneMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.96, flatShading: true });
+    const stoneMesh = new THREE.Mesh(mergeGeometries(stoneParts, false), stoneMat);
     stoneParts.forEach((p) => p.dispose());
     stoneMesh.castShadow = true;
     stoneMesh.receiveShadow = true;
     this.scene.add(stoneMesh);
+    this.stoneMat = stoneMat;
   }
 
   _treeSpecs() {
@@ -1737,6 +2002,7 @@ export class MeadowWorld {
     const treeMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, flatShading: true });
     this.treeMat = treeMat;
     const ropeMat = new THREE.LineBasicMaterial({ color: '#4d3523' });
+    this.ropeMat = ropeMat;
     const blobProto = new THREE.IcosahedronGeometry(1, 1);
     const specs = this._treeSpecs();
     this.treeSpecs = specs;
@@ -1911,6 +2177,7 @@ export class MeadowWorld {
       flowerMeshes.push(mesh);
     }
     this.flowerMeshes = flowerMeshes;
+    this.flowerMat = flowerMat;
 
     // ---------------- grass blades ----------------
     const bladeGeo = (() => {
@@ -1942,6 +2209,7 @@ export class MeadowWorld {
         uTime: this.wind,
         uFogColor: { value: new THREE.Color('#f7d6b4') },
         uFogNear: { value: 52 }, uFogFar: { value: 145 },
+        uTint: { value: new THREE.Color('#ffffff') },
       },
       vertexShader: /* glsl */`
         uniform float uTime;
@@ -1966,10 +2234,10 @@ export class MeadowWorld {
           vFog = smoothstep(uFogNear, uFogFar, -mv.z);
         }`,
       fragmentShader: /* glsl */`
-        uniform vec3 uFogColor; varying vec3 vColor; varying float vFog; varying float vY;
+        uniform vec3 uFogColor; uniform vec3 uTint; varying vec3 vColor; varying float vFog; varying float vY;
         void main(){
-          vec3 base = vColor * mix(0.76, 1.16, smoothstep(0.0, 0.82, vY));
-          vec3 tip = vec3(0.86, 0.84, 0.5) * 0.62;
+          vec3 base = vColor * uTint * mix(0.76, 1.16, smoothstep(0.0, 0.82, vY));
+          vec3 tip = vec3(0.86, 0.84, 0.5) * uTint * 0.62;
           base = mix(base, tip, smoothstep(0.78, 1.0, vY) * 0.3);
           vec3 col = mix(base, uFogColor, vFog);
           gl_FragColor = vec4(col, 1.0);
@@ -2011,6 +2279,7 @@ export class MeadowWorld {
     this.scene.add(grass);
     this.grass = grass;
     this.grassMax = placed;
+    this.grassMat = grassMat;
   }
 
   _buildNooks() {
@@ -2180,6 +2449,7 @@ export class MeadowWorld {
     this.pollen = new THREE.Points(geo, mat);
     this.pollen.frustumCulled = false;
     this.scene.add(this.pollen);
+    this.pollenMat = mat;
 
     // Selection ring
     const ringGeo = new THREE.RingGeometry(0.78, 0.9, 48);
@@ -2340,6 +2610,49 @@ export class MeadowWorld {
       else mats.add(o.material);
     });
     mats.forEach((m) => { m.needsUpdate = true; });
+  }
+
+  /**
+   * Recolour the whole meadow for the current dimension: sky, clouds, fog,
+   * lights, terrain/foliage tints and water. Dimension 1 passes white tints,
+   * leaving the original sun-dappled palette untouched.
+   */
+  setDimensionTheme(theme) {
+    if (!theme) return;
+    this.currentDimensionTheme = theme;
+    this.dimension = clampDimension(theme.dimension || 1);
+    const u = this.skyMat?.uniforms;
+    if (u) {
+      u.topColor.value.set(theme.skyTop);
+      u.midColor.value.set(theme.skyMid);
+      u.horizonColor.value.set(theme.skyHorizon);
+      u.sunColor.value.set(theme.skySun);
+      if (u.cloudShade) u.cloudShade.value.set(theme.cloudShade);
+      if (u.cloudLight) u.cloudLight.value.set(theme.cloudLight);
+    }
+    if (this.scene.fog) this.scene.fog.color.set(theme.fog);
+    if (this.hemi) {
+      this.hemi.color.set(theme.hemiSky);
+      this.hemi.groundColor.set(theme.hemiGround);
+    }
+    if (this.sun) this.sun.color.set(theme.sunLight);
+    if (this.fill) this.fill.color.set(theme.fillLight);
+    if (this.sunSprite) this.sunSprite.material.color.set(theme.sunSprite);
+    for (const cloud of this.clouds || []) cloud.material.color.set(theme.cloud);
+    if (this.terrainMat) this.terrainMat.color.set(theme.terrainTint);
+    if (this.treeMat) this.treeMat.color.set(theme.treeTint);
+    if (this.ropeMat) this.ropeMat.color.set(theme.ropeTint);
+    if (this.flowerMat) this.flowerMat.color.set(theme.flowerTint);
+    if (this.padMat) this.padMat.color.set(theme.padTint);
+    if (this.lotusMat) this.lotusMat.color.set(theme.lotusTint);
+    if (this.stoneMat) this.stoneMat.color.set(theme.stoneTint);
+    if (this.grassMat) {
+      this.grassMat.uniforms.uFogColor?.value.set(theme.fog);
+      this.grassMat.uniforms.uTint?.value.set(theme.grassTint);
+    }
+    if (this.waterMat?.uniforms?.uTint) this.waterMat.uniforms.uTint.value.set(theme.waterTint);
+    if (this.pollenMat) this.pollenMat.color.set(theme.pollen);
+    if (this.renderer) this.renderer.toneMappingExposure = theme.exposure ?? 1.06;
   }
 
   setGraphicsMode(mode) {
@@ -2579,6 +2892,18 @@ export class MeadowWorld {
     }
   }
 
+  /** Show (or move/update) a remote friend visiting the meadow. */
+  setRemoteFriend(info) {
+    if (!this.remoteFriend) this.remoteFriend = new RemoteFriendAgent(this);
+    this.remoteFriend.setInfo(info);
+  }
+
+  clearRemoteFriend() {
+    if (!this.remoteFriend) return;
+    this.remoteFriend.dispose();
+    this.remoteFriend = null;
+  }
+
   randomFlowerNear(x, z, radius, homeRadius) {
     const cands = [];
     const r2 = Math.max(radius * radius, homeRadius * homeRadius);
@@ -2620,10 +2945,19 @@ export class MeadowWorld {
         specials.push({ id: a.id, x: a.group.position.x, z: a.group.position.z, rarity: a.wild.rarity, speciesId: a.speciesId, kind: a.kind });
       }
     }
+    const friends = [];
+    for (const a of this.friends.values()) {
+      if (!a.special) {
+        friends.push({ id: a.id, x: a.group.position.x, z: a.group.position.z, kind: a.kind, happy: a.happy > 0 });
+      }
+    }
     return {
       focusX: this.focus.x, focusZ: this.focus.z, yaw: this.yaw, pitch: this.pitch, dist: this.dist,
-      wilds, caterpillars, specials,
+      wilds, caterpillars, specials, friends,
       companion: this.companion ? { x: this.companion.group.position.x, z: this.companion.group.position.z, rarity: this.companion.bf.rarity } : null,
+      remote: this.remoteFriend && this.remoteFriend.placed
+        ? { x: this.remoteFriend.group.position.x, z: this.remoteFriend.group.position.z, name: this.remoteFriend.name }
+        : null,
     };
   }
 
@@ -3032,6 +3366,7 @@ export class MeadowWorld {
     if (this.hiddenPupae.size) for (const a of this.hiddenPupae.values()) a.update(dt, t);
     if (this.friends.size) for (const a of this.friends.values()) a.update(dt, t);
     if (this.companion) this.companion.update(dt, t);
+    if (this.remoteFriend) this.remoteFriend.update(dt, t);
     this._updateInteractions(t);
     this.sky.position.copy(this.camera.position).setY(0);
 
